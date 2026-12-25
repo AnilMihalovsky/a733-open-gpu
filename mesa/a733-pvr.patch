@@ -484,7 +484,7 @@ index 6860e04..f50382d 100644
           progress = true;
        }
 diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
-index 30c4a80..227cb34 100644
+index 30c4a80..c02a7a8 100644
 --- a/src/imagination/pco/pco_data.h
 +++ b/src/imagination/pco/pco_data.h
 @@ -77,8 +77,8 @@ typedef struct _pco_fs_data {
@@ -511,7 +511,22 @@ index 30c4a80..227cb34 100644
     pco_range tile_buffers;
  
     pco_range sample_locations;
-@@ -152,6 +158,11 @@ enum pco_image_meta {
+@@ -117,12 +123,14 @@ typedef struct _pco_fs_data {
+       bool w; /** Whether the shader uses pos.w. */
+       bool z; /** Whether the shader uses pos.z */
+       bool pntc; /** Whether the shader uses point coord. */
++      bool partial_outputs; /** Whether only some render targets are written. */
+       bool phase_change; /** Whether the shader does a phase change. */
+       bool fbfetch; /** Whether the shader fetches from the framebuffer. */
+       bool depth_feedback;
+       bool depth_clamp;
+       bool discard;
+       bool sample_shading;
++      bool centroid; /** Whether an input is interpolated at the centroid. */
+       bool sample_locations;
+       bool alpha_to_coverage;
+       bool olchk_skip;
+@@ -152,6 +160,11 @@ enum pco_image_meta {
     PCO_IMAGE_META_COUNT,
  };
  
@@ -523,7 +538,7 @@ index 30c4a80..227cb34 100644
  /** PCO sampler descriptor metadata. */
  enum pco_sampler_meta {
     PCO_SAMPLER_META_COMPARE_OP,
-@@ -172,6 +183,9 @@ typedef struct _pco_binding_data {
+@@ -172,6 +185,9 @@ typedef struct _pco_binding_data {
  
     /** Whether the descriptor binding is an inline uniform block. */
     bool is_inline_ubo;
@@ -533,7 +548,7 @@ index 30c4a80..227cb34 100644
  } pco_binding_data;
  
  /** PCO descriptor set data. */
-@@ -192,6 +206,21 @@ typedef struct _pco_push_const_data {
+@@ -192,6 +208,21 @@ typedef struct _pco_push_const_data {
     unsigned used;
  } pco_push_const_data;
  
@@ -555,7 +570,7 @@ index 30c4a80..227cb34 100644
  /** PCO common data. */
  typedef struct _pco_common_data {
     /** System value mappings. */
-@@ -225,6 +254,10 @@ typedef struct _pco_common_data {
+@@ -225,6 +256,10 @@ typedef struct _pco_common_data {
  
     pco_range preamble; /** Preamble shared register info. */
  
@@ -566,7 +581,7 @@ index 30c4a80..227cb34 100644
     struct {
        bool atomics; /** Whether the shader uses atomics. */
        bool barriers; /** Whether the shader uses barriers. */
-@@ -236,7 +269,8 @@ typedef struct _pco_common_data {
+@@ -236,7 +271,8 @@ typedef struct _pco_common_data {
        bool preamble; /** Does the shader have a preamble shader? */
     } uses;
  
@@ -576,7 +591,7 @@ index 30c4a80..227cb34 100644
     bool null_descriptor;
     bool image_2d_view_of_3d;
     bool sampler_2d_view_of_3d;
-@@ -274,4 +308,5 @@ static_assert(sizeof(pco_precomp_data) == 8, "sizeof(pco_precomp_data) != 8");
+@@ -274,4 +310,5 @@ static_assert(sizeof(pco_precomp_data) == 8, "sizeof(pco_precomp_data) != 8");
  pco_precomp_data pco_get_precomp_data(pco_shader *shader);
  
  struct pvr_stats pco_get_pvr_stats(pco_shader *shader);
@@ -3150,7 +3165,7 @@ index cca59f8..74cb49e 100644
     hdr=(I_IGRP_HDR_CONTROL, [
        ('olchk', False),
 diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
-index da87014..9fdf39c 100644
+index da87014..6cb43dc 100644
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
 @@ -16,7 +16,9 @@
@@ -3196,7 +3211,28 @@ index da87014..9fdf39c 100644
  }
  
  /**
-@@ -562,8 +574,10 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
+@@ -259,6 +271,10 @@ static bool gather_fs_data_pass(struct nir_builder *b,
+          pco_nir_blend_load_to_mask(intr->intrinsic);
+       break;
+ 
++   case nir_intrinsic_load_barycentric_centroid:
++      data->fs.uses.centroid = true;
++      break;
++
+    case nir_intrinsic_load_front_face_op_pco:
+       BITSET_SET(b->shader->info.system_values_read, SYSTEM_VALUE_FRONT_FACE);
+       break;
+@@ -291,6 +307,9 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
+       }
+    }
+ 
++   nir_foreach_shader_in_variable (var, nir)
++      data->fs.uses.centroid |= var->data.centroid;
++
+    data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
+    data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
+ 
+@@ -562,8 +581,10 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
           .cb_data = &data->common,
        };
  
@@ -3209,7 +3245,7 @@ index da87014..9fdf39c 100644
  
        NIR_PASS(progress, nir, nir_opt_load_store_vectorize, &vectorize_opts);
  
-@@ -827,6 +841,79 @@ void pco_link_nir(pco_ctx *ctx,
+@@ -827,6 +848,79 @@ void pco_link_nir(pco_ctx *ctx,
     }
  }
  
@@ -3289,7 +3325,7 @@ index da87014..9fdf39c 100644
  /**
   * \brief Performs reverse linking optimizations on consecutive NIR shader
   * stages.
-@@ -837,6 +924,9 @@ void pco_link_nir(pco_ctx *ctx,
+@@ -837,6 +931,9 @@ void pco_link_nir(pco_ctx *ctx,
   */
  void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
  {
@@ -3299,7 +3335,7 @@ index da87014..9fdf39c 100644
     /* Propagate back/adjust the interpolation qualifiers. */
     nir_foreach_shader_in_variable (in_var, consumer) {
        if (in_var->data.location == VARYING_SLOT_POS ||
-@@ -846,6 +936,9 @@ void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
+@@ -846,6 +943,9 @@ void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
           in_var->data.interpolation = INTERP_MODE_SMOOTH;
        }
  
@@ -3309,7 +3345,7 @@ index da87014..9fdf39c 100644
        nir_foreach_shader_out_variable (out_var, producer) {
           if (!varyings_match(out_var, in_var))
              continue;
-@@ -875,9 +968,12 @@ static bool robustness_filter(const nir_intrinsic_instr *intr, const void *data)
+@@ -875,9 +975,12 @@ static bool robustness_filter(const nir_intrinsic_instr *intr, const void *data)
     case nir_intrinsic_store_ssbo:
     case nir_intrinsic_ssbo_atomic:
     case nir_intrinsic_ssbo_atomic_swap:
@@ -3323,7 +3359,7 @@ index da87014..9fdf39c 100644
        nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
        nir_intrinsic_instr *load_vk_desc = nir_scalar_as_intrinsic(scalar);
        assert(load_vk_desc->intrinsic == nir_intrinsic_load_vulkan_descriptor);
-@@ -1005,7 +1101,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1005,7 +1108,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
              NULL,
              NULL);
  
@@ -3332,7 +3368,7 @@ index da87014..9fdf39c 100644
        NIR_PASS(_,
                 nir,
                 nir_lower_robust_access,
-@@ -1025,7 +1121,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1025,7 +1128,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_,
                 nir,
                 pco_nir_lower_null_descriptors,
@@ -3342,7 +3378,7 @@ index da87014..9fdf39c 100644
     }
  
     NIR_PASS(_, nir, pco_nir_lower_vk, data);
-@@ -1075,7 +1172,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1075,7 +1179,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
     NIR_PASS(_, nir, pco_nir_lower_tex, data, ctx);
  
     if (nir->info.stage == MESA_SHADER_FRAGMENT) {
@@ -3354,7 +3390,7 @@ index da87014..9fdf39c 100644
           NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
  
        NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
-@@ -1087,7 +1187,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1087,7 +1194,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, nir_opt_peephole_select, &peep_opts);
        NIR_PASS(_, nir, pco_nir_lower_interpolation, &data->fs);
        if (!internal)
@@ -3366,7 +3402,7 @@ index da87014..9fdf39c 100644
        NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
        NIR_PASS(_, nir, nir_lower_is_helper_invocation);
        NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
-@@ -1109,9 +1212,22 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1109,9 +1219,22 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, pco_nir_lower_vs_intrinsics);
     }
  
@@ -3392,7 +3428,7 @@ index da87014..9fdf39c 100644
  
        NIR_PASS(_, nir, pco_nir_opt_preamble, data);
        NIR_PASS(_, nir, pco_nir_lower_preamble_to_scalar);
-@@ -1178,6 +1294,12 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1178,6 +1301,12 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, true);
  
@@ -3405,7 +3441,7 @@ index da87014..9fdf39c 100644
     if (pco_should_print_nir(nir)) {
        puts("after pco_lower_nir:");
        nir_print_shader(nir, stdout);
-@@ -1200,6 +1322,97 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
+@@ -1200,6 +1329,97 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
     return progress;
  }
  
@@ -3503,7 +3539,7 @@ index da87014..9fdf39c 100644
  static bool
  remat_load_const(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
  {
-@@ -1250,6 +1463,7 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1250,6 +1470,7 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, nir_opt_algebraic_late);
        NIR_PASS(_, nir, pco_nir_lower_algebraic_late);
        NIR_PASS(_, nir, nir_opt_constant_folding);
@@ -3511,7 +3547,7 @@ index da87014..9fdf39c 100644
        NIR_PASS(_, nir, nir_lower_load_const_to_scalar);
        NIR_PASS(_, nir, nir_lower_all_phis_to_scalar);
        NIR_PASS(_, nir, nir_opt_copy_prop);
-@@ -1261,6 +1475,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1261,6 +1482,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, false);
  
@@ -3571,7 +3607,7 @@ index 0b0a3d1..2db6e89 100644
        return nir_is_null_descriptor(b, deref_def);
     }
 diff --git a/src/imagination/pco/pco_nir_preamble.c b/src/imagination/pco/pco_nir_preamble.c
-index cf0d8db..a556dd2 100644
+index cf0d8db..19da891 100644
 --- a/src/imagination/pco/pco_nir_preamble.c
 +++ b/src/imagination/pco/pco_nir_preamble.c
 @@ -20,6 +20,7 @@
@@ -3593,7 +3629,37 @@ index cf0d8db..a556dd2 100644
     default:
        break;
     }
-@@ -87,10 +92,202 @@ static bool avoid_instr(const nir_instr *instr, const void *data)
+@@ -74,9 +79,29 @@ static bool avoid_intr(const nir_intrinsic_instr *intr, UNUSED const void *data)
+    return false;
+ }
+ 
++/* Buffers are addressed with a vec2 of the packed descriptor and the element.
++ * The translation needs to see the former, which is always constant. Only the
++ * element may come from the preamble.
++ */
++static bool avoid_alu(const nir_alu_instr *alu)
++{
++   if (!nir_op_is_vec(alu->op) || !nir_src_is_const(alu->src[0].src))
++      return false;
++
++   nir_foreach_use (src, &alu->def) {
++      if (nir_src_use_instr(src)->type == nir_instr_type_intrinsic)
++         return true;
++   }
++
++   return false;
++}
++
+ static bool avoid_instr(const nir_instr *instr, const void *data)
+ {
+    switch (instr->type) {
++   case nir_instr_type_alu:
++      return avoid_alu(nir_instr_as_alu(instr));
++
+    case nir_instr_type_intrinsic:
+       return avoid_intr(nir_instr_as_intrinsic(instr), data);
+ 
+@@ -87,10 +112,202 @@ static bool avoid_instr(const nir_instr *instr, const void *data)
     return false;
  }
  
@@ -3797,7 +3863,7 @@ index cf0d8db..a556dd2 100644
        .subgroup_size_uniform = true,
        .load_workgroup_size_allowed = true,
        .def_size = def_size,
-@@ -123,6 +320,169 @@ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data)
+@@ -123,6 +340,169 @@ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data)
     return true;
  }
  
@@ -8271,6 +8337,41 @@ index b07291e..02846d6 100644
  
     return p;
  }
+diff --git a/src/imagination/pdsc/programs/pdsc_vertex.c b/src/imagination/pdsc/programs/pdsc_vertex.c
+index b1dc89e..43103c0 100644
+--- a/src/imagination/pdsc/programs/pdsc_vertex.c
++++ b/src/imagination/pdsc/programs/pdsc_vertex.c
+@@ -82,6 +82,7 @@ void pdsc_patch_vertex_shader(pdsc_program *p,
+                               uint32_t stream_count,
+                               uint64_t stream_addr,
+                               uint32_t stride,
++                              uint32_t base_instance,
+                               bool writeout,
+                               uint16_t reg,
+                               uint32_t temps,
+@@ -111,6 +112,10 @@ void pdsc_patch_vertex_shader(pdsc_program *p,
+    };
+ 
+    pdsc_patch patches[] = {
++      {
++         .patch_id = PVR_VERTEX_SHADER_ID_INSTANCE_ID_MODIFIER,
++         .value = base_instance,
++      },
+       {
+          .patch_id = PVR_VERTEX_SHADER_ID_STREAM_DDMAD_CTRL,
+          .value = pdsc_ddmad_src3_pack(p, &ddmad),
+diff --git a/src/imagination/pdsc/programs/pdsc_vertex.h b/src/imagination/pdsc/programs/pdsc_vertex.h
+index 1d538ba..f96a6a7 100644
+--- a/src/imagination/pdsc/programs/pdsc_vertex.h
++++ b/src/imagination/pdsc/programs/pdsc_vertex.h
+@@ -22,6 +22,7 @@ void pdsc_patch_vertex_shader(pdsc_program *p,
+                               uint32_t stream_count,
+                               uint64_t stream_addr,
+                               uint32_t stride,
++                              uint32_t base_instance,
+                               bool writeout,
+                               uint16_t reg,
+                               uint32_t temps,
 diff --git a/src/imagination/vulkan/meson.build b/src/imagination/vulkan/meson.build
 index fd488b7..8162054 100644
 --- a/src/imagination/vulkan/meson.build
@@ -8284,7 +8385,7 @@ index fd488b7..8162054 100644
    'pvr_rt_dataset.c',
    'pvr_spm.c',
 diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
-index 00d4efc..1c68013 100644
+index 00d4efc..a2a46ac 100644
 --- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 +++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 @@ -40,6 +40,7 @@
@@ -8640,7 +8741,7 @@ index 00d4efc..1c68013 100644
                                        4,
                                        &usc_eot_program);
  
-@@ -1067,19 +1313,69 @@ static VkResult pvr_load_op_state_data_create_and_upload(
+@@ -1067,19 +1313,74 @@ static VkResult pvr_load_op_state_data_create_and_upload(
        if (result != VK_SUCCESS)
           return result;
  
@@ -8664,6 +8765,10 @@ index 00d4efc..1c68013 100644
 + * This saves running the background object's shader for each pixel. It's only
 + * possible if there's nothing to load, and if all of the cleared attachments
 + * live in output registers which have a clear register.
++ *
++ * Each subpass of a render is a user pass of its own. The registers don't get
++ * their initial contents where the first thing drawn to a pixel comes from a
++ * later user pass, so what that doesn't write would be undefined.
 + */
 +static bool
 +pvr_try_setup_clear_registers(const struct pvr_cmd_buffer *cmd_buffer,
@@ -8678,6 +8783,7 @@ index 00d4efc..1c68013 100644
 +      load_op->clears_loads_state.mrt_setup;
 +
 +   if (load_op_state->load_op_count != 1 || !load_op->is_hw_object ||
++       load_op->hw_render->subpass_count > 1 ||
 +       load_op->view_indices[0] != 0 || load_op->num_tile_buffers ||
 +       load_op->clears_loads_state.rt_load_mask ||
 +       load_op->clears_loads_state.depth_clear_to_reg !=
@@ -8718,7 +8824,7 @@ index 00d4efc..1c68013 100644
  /**
   * \brief Calculates the stride in pixels based on the pitch in bytes and pixel
   * format.
-@@ -1153,7 +1449,7 @@ static void pvr_setup_pbe_state(
+@@ -1153,7 +1454,7 @@ static void pvr_setup_pbe_state(
      * level?
      */
     surface_params.addr = PVR_DEV_ADDR_OFFSET(
@@ -8727,7 +8833,7 @@ index 00d4efc..1c68013 100644
        plane->offset + plane->layer_size * view_index +
           plane->mip_levels[iview->vk.base_mip_level].offset);
  
-@@ -1164,6 +1460,7 @@ static void pvr_setup_pbe_state(
+@@ -1164,6 +1465,7 @@ static void pvr_setup_pbe_state(
     }
  
     surface_params.mem_layout = image->memlayout;
@@ -8735,7 +8841,7 @@ index 00d4efc..1c68013 100644
     surface_params.stride = pvr_stride_from_pitch(level_pitch, iview->vk.format);
     surface_params.depth = iview->vk.extent.depth;
     surface_params.width = iview->vk.extent.width;
-@@ -1295,15 +1592,13 @@ static bool pvr_sub_cmd_gfx_requires_ds_subtile_alignment(
+@@ -1295,15 +1597,13 @@ static bool pvr_sub_cmd_gfx_requires_ds_subtile_alignment(
  {
     const struct pvr_image *const ds_image =
        pvr_image_view_get_image(job->ds.iview);
@@ -8753,7 +8859,7 @@ index 00d4efc..1c68013 100644
        return false;
     }
  
-@@ -1334,8 +1629,6 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -1334,8 +1634,6 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
        container_of(gfx_sub_cmd, struct pvr_sub_cmd, gfx);
     struct pvr_ds_attachment *const ds = &gfx_sub_cmd->job.ds;
     const struct pvr_image *const ds_image = pvr_image_view_get_image(ds->iview);
@@ -8762,7 +8868,7 @@ index 00d4efc..1c68013 100644
     const VkFormat copy_format = pvr_get_raw_copy_format(ds_image->vk.format);
  
     struct pvr_suballoc_bo *buffer;
-@@ -1365,9 +1658,8 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -1365,9 +1663,8 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
                                         &scale.height);
  
     rounded_size = (VkExtent2D){
@@ -8774,7 +8880,7 @@ index 00d4efc..1c68013 100644
     };
  
     buffer_layer_size = vk_format_get_blocksize(ds_image->vk.format) *
-@@ -1488,6 +1780,199 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -1488,6 +1785,199 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
     return VK_SUCCESS;
  }
  
@@ -8974,7 +9080,7 @@ index 00d4efc..1c68013 100644
  struct pvr_emit_state {
     uint32_t pbe_cs_words[PVR_MAX_COLOR_ATTACHMENTS]
                          [ROGUE_NUM_PBESTATE_STATE_WORDS];
-@@ -1646,11 +2131,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1646,11 +2136,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
     if (sub_cmd->barrier_store) {
        /* Store to the SPM scratch buffer. */
  
@@ -8986,7 +9092,7 @@ index 00d4efc..1c68013 100644
        /* There can only ever be one frag job running on the hardware at any one
         * time, and a context switch is not allowed mid-tile, so instead of
         * allocating a new scratch buffer we can reuse the SPM scratch buffer to
-@@ -1711,6 +2191,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1711,6 +2196,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
               sizeof(job->pbe_reg_words));
     }
  
@@ -8995,7 +9101,7 @@ index 00d4efc..1c68013 100644
     if (sub_cmd->barrier_load) {
        job->enable_bg_tag = true;
        job->process_empty_tiles = true;
-@@ -1723,13 +2205,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1723,13 +2210,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                     spm_bgobj_state->pds_reg_values,
                     ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
  
@@ -9009,20 +9115,27 @@ index 00d4efc..1c68013 100644
        /* Configure the job view state for a barrier load */
        assert(!job->view_state.view_index);
        job->view_state.force_pds_bgnd_reg_values_zero = true;
-@@ -1749,19 +2224,59 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1749,19 +2229,65 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
  
        job->enable_bg_tag = render_pass_info->enable_bg_tag;
        job->process_empty_tiles = render_pass_info->process_empty_tiles;
-+
+-   }
+ 
+-   if (!hw_render->requires_frag_pr) {
++      /* If a shader writes to some of the output registers, the ones which it
++       * neither reads nor writes don't get their initial contents. What the
++       * suspended parts of a render did isn't known here.
++       */
 +      if (job->enable_bg_tag && !PVR_IS_DEBUG_SET(NO_HW_CLEAR) &&
++          !sub_cmd->frag_partial_outputs &&
++          !cmd_buffer->state.current_sub_cmd->is_resume &&
 +          pvr_try_setup_clear_registers(cmd_buffer,
 +                                        load_op_state,
 +                                        job->usc_clear_register)) {
 +         job->enable_bg_tag = false;
 +      }
-    }
- 
--   if (!hw_render->requires_frag_pr) {
++   }
++
 +   /* If the parameter memory runs out, the firmware renders what has been
 +    * binned so far (a partial render), frees the memory and carries on. What
 +    * has been rendered has to survive that, including anything which the
@@ -9072,7 +9185,7 @@ index 00d4efc..1c68013 100644
     }
  
     render_target = pvr_get_render_target(hw_render, rstate);
-@@ -1779,15 +2294,23 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1779,15 +2305,23 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
  
     job->ctrl_stream_addr = pvr_csb_get_start_address(&sub_cmd->control_stream);
  
@@ -9104,7 +9217,7 @@ index 00d4efc..1c68013 100644
  
     job->pixel_output_width = pvr_get_pixel_output_width(hw_render, dev_info);
  
-@@ -1806,12 +2329,17 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1806,12 +2340,17 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
              ds_plane->mip_levels[ds_iview->vk.base_mip_level].pitch;
           const bool render_area_is_tile_aligned =
              pvr_is_render_area_tile_aligned(cmd_buffer, ds_iview);
@@ -9123,7 +9236,7 @@ index 00d4efc..1c68013 100644
  
           job->ds.stride =
              pvr_stride_from_pitch(level_pitch, ds_iview->vk.format);
-@@ -1872,7 +2400,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1872,7 +2411,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 d_store = true;
  
                 if (hw_render->depth_store && render_area_is_tile_aligned &&
@@ -9133,7 +9246,7 @@ index 00d4efc..1c68013 100644
                    d_store = false;
                    store_was_optimised_out = true;
                 }
-@@ -1882,7 +2411,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1882,7 +2422,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 d_load = true;
              } else if (hw_render->depth_init == VK_ATTACHMENT_LOAD_OP_LOAD) {
                 enum pvr_depth_stencil_usage depth_usage = sub_cmd->depth_usage;
@@ -9143,7 +9256,7 @@ index 00d4efc..1c68013 100644
              } else {
                 d_load = sub_cmd->barrier_load;
              }
-@@ -1896,7 +2426,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1896,7 +2437,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 s_store = true;
  
                 if (hw_render->stencil_store && render_area_is_tile_aligned &&
@@ -9153,7 +9266,7 @@ index 00d4efc..1c68013 100644
                    s_store = false;
                    store_was_optimised_out = true;
                 }
-@@ -1907,7 +2438,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1907,7 +2449,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
              } else if (hw_render->stencil_init == VK_ATTACHMENT_LOAD_OP_LOAD) {
                 enum pvr_depth_stencil_usage stencil_usage =
                    sub_cmd->stencil_usage;
@@ -9163,7 +9276,7 @@ index 00d4efc..1c68013 100644
              } else {
                 s_load = sub_cmd->barrier_load;
              }
-@@ -1937,8 +2469,15 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1937,8 +2480,15 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 job->ds.load.s = true;
           }
  
@@ -9181,7 +9294,7 @@ index 00d4efc..1c68013 100644
              job->process_empty_tiles = true;
           }
  
-@@ -1987,6 +2526,10 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1987,6 +2537,10 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
        job->samples = VK_SAMPLE_COUNT_1_BIT;
     }
  
@@ -9192,7 +9305,7 @@ index 00d4efc..1c68013 100644
     if (sub_cmd->max_tiles_in_flight ==
         PVR_GET_FEATURE_VALUE(dev_info, isp_max_tiles_in_flight, 1U)) {
        /* Use the default limit based on the partition store. */
-@@ -2006,8 +2549,21 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -2006,8 +2560,24 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
        job->run_frag = true;
     }
  
@@ -9200,10 +9313,13 @@ index 00d4efc..1c68013 100644
 -   job->disable_pixel_merging = true;
 +   /* What this does exactly isn't documented. The pixels were identical in all
 +    * tests (mod_ek/duet/birlesim.c), so only be careful with memory writes.
++    * With MSAA the centroid of a merged pixel can be a different one.
 +    */
 +   job->disable_pixel_merging = PVR_IS_DEBUG_SET(NO_PIXEL_MERGE) ||
 +                                sub_cmd->frag_uses_atomic_ops ||
-+                                sub_cmd->frag_has_side_effects;
++                                sub_cmd->frag_has_side_effects ||
++                                (sub_cmd->frag_uses_centroid &&
++                                 job->samples > 1);
 +
 +   /* Only the last part of a suspended render writes to the attachments, and
 +    * barrier stores go to the scratch buffer.
@@ -9216,7 +9332,7 @@ index 00d4efc..1c68013 100644
  
     return VK_SUCCESS;
  }
-@@ -2465,6 +3021,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+@@ -2465,6 +3035,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
     switch (sub_cmd->type) {
     case PVR_SUB_CMD_TYPE_GRAPHICS: {
        struct pvr_sub_cmd_gfx *const gfx_sub_cmd = &sub_cmd->gfx;
@@ -9228,7 +9344,7 @@ index 00d4efc..1c68013 100644
        const bool secondary_cont =
           cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
           cmd_buffer->usage_flags &
-@@ -2500,6 +3061,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+@@ -2500,6 +3075,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
        }
  
        if (secondary_cont) {
@@ -9240,7 +9356,7 @@ index 00d4efc..1c68013 100644
           result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
           if (result != VK_SUCCESS)
              return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
-@@ -2711,6 +3277,10 @@ void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer
+@@ -2711,6 +3291,10 @@ void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer
            0U,
            sizeof(cmd_buffer->state.ppp_state));
  
@@ -9251,7 +9367,7 @@ index 00d4efc..1c68013 100644
     cmd_buffer->state.dirty.vertex_bindings = true;
     cmd_buffer->state.dirty.gfx_pipeline_binding = true;
  
-@@ -2756,6 +3326,31 @@ pvr_cmd_buffer_in_render_pass(const struct pvr_cmd_buffer *const cmd_buffer)
+@@ -2756,6 +3340,31 @@ pvr_cmd_buffer_in_render_pass(const struct pvr_cmd_buffer *const cmd_buffer)
     return rp_info->pass || rp_info->dynamic_render;
  }
  
@@ -9283,7 +9399,7 @@ index 00d4efc..1c68013 100644
  VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
                                             enum pvr_sub_cmd_type type)
  {
-@@ -2820,12 +3415,18 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2820,12 +3429,18 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
           if (state->render_pass_info.dynamic_render) {
              sub_cmd->is_suspend = state->render_pass_info.suspend;
              sub_cmd->is_resume = state->render_pass_info.resume;
@@ -9303,7 +9419,7 @@ index 00d4efc..1c68013 100644
           } else {
              sub_cmd->gfx.hw_render_idx =
                 state->render_pass_info.current_hw_subpass;
-@@ -2854,6 +3455,10 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2854,6 +3469,10 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
                        &sub_cmd->gfx.control_stream);
        }
  
@@ -9314,7 +9430,7 @@ index 00d4efc..1c68013 100644
        sub_cmd->gfx.sec_query_indices = UTIL_DYNARRAY_INIT;
        sub_cmd->gfx.unbound_deferred_clears = UTIL_DYNARRAY_INIT;
        break;
-@@ -2906,6 +3511,21 @@ pvr_arch_cmd_buffer_alloc_mem(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2906,6 +3525,21 @@ pvr_arch_cmd_buffer_alloc_mem(struct pvr_cmd_buffer *cmd_buffer,
     else
        UNREACHABLE("Unknown heap type");
  
@@ -9336,7 +9452,7 @@ index 00d4efc..1c68013 100644
     result =
        pvr_bo_suballoc(allocator, size, cache_line_size, false, &suballoc_bo);
     if (result != VK_SUCCESS)
-@@ -3145,6 +3765,8 @@ void PVR_PER_ARCH(CmdPushDescriptorSet2KHR)(VkCommandBuffer commandBuffer,
+@@ -3145,6 +3779,8 @@ void PVR_PER_ARCH(CmdPushDescriptorSet2KHR)(VkCommandBuffer commandBuffer,
        pvr_cmd_push_descriptor_set(cmd_buffer, pPushDescriptorSetInfo,
                                    VK_PIPELINE_BIND_POINT_GRAPHICS);
        cmd_buffer->state.dirty.gfx_desc_dirty = true;
@@ -9345,7 +9461,7 @@ index 00d4efc..1c68013 100644
     }
  }
  
-@@ -3158,10 +3780,13 @@ void PVR_PER_ARCH(CmdPushDescriptorSetWithTemplate2KHR)(VkCommandBuffer commandB
+@@ -3158,10 +3794,13 @@ void PVR_PER_ARCH(CmdPushDescriptorSetWithTemplate2KHR)(VkCommandBuffer commandB
     pvr_cmd_push_descriptor_set_template(cmd_buffer, pPushDescriptorSetInfo,
                                          template->bind_point);
  
@@ -9361,7 +9477,7 @@ index 00d4efc..1c68013 100644
  }
  
  void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
-@@ -3192,12 +3817,22 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
+@@ -3192,12 +3831,22 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
              pipeline_layout->set_layouts[desc_set]);
  
        for (unsigned u = 0; u < set_layout->dynamic_buffer_count; ++u) {
@@ -9385,7 +9501,7 @@ index 00d4efc..1c68013 100644
           if (graphics_desc_state->sets[desc_set] != set) {
              graphics_desc_state->sets[desc_set] = set;
              graphics_desc_state->dirty_sets |= BITFIELD_BIT(desc_set);
-@@ -3241,10 +3876,16 @@ void PVR_PER_ARCH(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
+@@ -3241,10 +3890,16 @@ void PVR_PER_ARCH(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
        VK_FROM_HANDLE(pvr_buffer, buffer, pBuffers[i]);
        const uint64_t size = pSizes ? pSizes[i] : VK_WHOLE_SIZE;
  
@@ -9403,7 +9519,7 @@ index 00d4efc..1c68013 100644
        };
     }
  
-@@ -3419,6 +4060,17 @@ static inline VkResult pvr_render_targets_datasets_create(
+@@ -3419,6 +4074,17 @@ static inline VkResult pvr_render_targets_datasets_create(
        if (render_target->valid_mask & BITFIELD_BIT(view_idx))
           continue;
  
@@ -9421,7 +9537,7 @@ index 00d4efc..1c68013 100644
        result = pvr_arch_render_target_dataset_create(device,
                                                       rstate->width,
                                                       rstate->height,
-@@ -3627,15 +4279,23 @@ pvr_perform_start_of_render_clears(struct pvr_cmd_buffer *cmd_buffer,
+@@ -3627,15 +4293,23 @@ pvr_perform_start_of_render_clears(struct pvr_cmd_buffer *cmd_buffer,
     }
  
     info->enable_bg_tag = !!hw_render->color_init_count;
@@ -9452,7 +9568,7 @@ index 00d4efc..1c68013 100644
     }
  
     if (hw_render->ds_attach_idx != VK_ATTACHMENT_UNUSED) {
-@@ -4138,6 +4798,30 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
+@@ -4138,6 +4812,30 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
     return pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
  }
  
@@ -9483,7 +9599,7 @@ index 00d4efc..1c68013 100644
  void PVR_PER_ARCH(CmdBeginRenderPass2)(
     VkCommandBuffer commandBuffer,
     const VkRenderPassBeginInfo *pRenderPassBeginInfo,
-@@ -4191,6 +4875,12 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+@@ -4191,6 +4889,12 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
     assert(pass->subpasses[0].pipeline_bind_point ==
            VK_PIPELINE_BIND_POINT_GRAPHICS);
  
@@ -9496,7 +9612,26 @@ index 00d4efc..1c68013 100644
     result =
        pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
     if (result != VK_SUCCESS)
-@@ -4313,9 +5003,9 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4217,14 +4921,15 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+ static inline bool
+ pvr_can_pbe_resolve_attachment(const struct pvr_device_info *dev_info,
+                                VkFormat vk_format,
+-                               VkResolveModeFlagBits resolve_mode)
++                               VkResolveModeFlagBits resolve_mode,
++                               uint32_t layers)
+ {
+    /* On cores without gs_rta_support, PBE resolves might depend on writes
+     * that occur within the deferred RTA clears that happen after the PBE has
+     * written. Since the driver doesn't know at CmdBeginRendering whether
+-    * RTA clears are needed, PBE resolves can't be used.
++    * RTA clears are needed, PBE resolves can't be used with several layers.
+     */
+-   if (!PVR_HAS_FEATURE(dev_info, gs_rta_support))
++   if (!PVR_HAS_FEATURE(dev_info, gs_rta_support) && layers > 1)
+       return false;
+ 
+    if (resolve_mode != VK_RESOLVE_MODE_AVERAGE_BIT)
+@@ -4313,9 +5018,9 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
  
        state->render_pass_info.attachments[cur_attach_idx] = iview;
        state->render_pass_info.rstate->height =
@@ -9508,7 +9643,17 @@ index 00d4efc..1c68013 100644
  
        mrt_attachment_map[i] = mrt_count;
        attachment_formats[mrt_count++] = iview->vk.view_format;
-@@ -4361,7 +5051,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4335,7 +5040,8 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+       attachment->is_pbe_downscalable = pvr_can_pbe_resolve_attachment(
+          &cmd_buffer->device->pdevice->dev_info,
+          iview->vk.view_format,
+-         attachment_info->resolveMode);
++         attachment_info->resolveMode,
++         pRenderingInfo->viewMask ? 1 : pRenderingInfo->layerCount);
+ 
+       dr_info->color_attachments[i].index_color = cur_attach_idx;
+       dr_info->hw_render.sample_count =
+@@ -4361,7 +5067,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
  
           dr_info->color_attachments[i].index_resolve = resolve_attach_idx;
           dr_info->hw_render.has_side_effects = true;
@@ -9516,7 +9661,7 @@ index 00d4efc..1c68013 100644
           dr_info->hw_render.eot_surface_count++;
  
           resolve_attach->sample_count = image->vk.samples;
-@@ -4399,8 +5088,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4399,8 +5104,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
  
        if (attachment->store_op == VK_ATTACHMENT_STORE_OP_STORE)
           dr_info->hw_render.eot_surface_count++;
@@ -9525,7 +9670,7 @@ index 00d4efc..1c68013 100644
  
        if (attachment->store_op == VK_ATTACHMENT_STORE_OP_STORE ||
            attachment->resolve_mode) {
-@@ -4786,9 +5473,9 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
+@@ -4786,9 +5489,9 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
  
        state->render_pass_info.attachments[attach_idx] = iview;
        state->render_pass_info.rstate->height =
@@ -9537,7 +9682,7 @@ index 00d4efc..1c68013 100644
  
        dr_info->hw_render.ds_attach_idx = attach_idx;
        dr_info->hw_render.depth_init = ds_attach->load_op;
-@@ -4943,12 +5630,23 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+@@ -4943,12 +5646,23 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
        assert(state->current_sub_cmd->is_dynamic_render);
        assert(state->current_sub_cmd->is_suspend);
  
@@ -9562,7 +9707,7 @@ index 00d4efc..1c68013 100644
     result =
        pvr_dynamic_render_info_create(cmd_buffer, pRenderingInfo, &dr_info);
     if (result != VK_SUCCESS) {
-@@ -5034,8 +5732,9 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+@@ -5034,8 +5748,9 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
                                          &cmd_buffer->vk.pool->alloc,
                                          &dr_info->hw_render.load_op_state);
     if (result != VK_SUCCESS) {
@@ -9573,7 +9718,7 @@ index 00d4efc..1c68013 100644
     }
  
     pvr_perform_start_of_render_clears(cmd_buffer, resume);
-@@ -5083,6 +5782,9 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
+@@ -5083,6 +5798,9 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
  
  exit_teardown_render:
     state->render_pass_info.dynamic_render = false;
@@ -9583,7 +9728,7 @@ index 00d4efc..1c68013 100644
     pvr_cmd_buffer_clear_values_free(cmd_buffer);
     pvr_cmd_buffer_attachments_free(cmd_buffer);
  }
-@@ -5124,7 +5826,7 @@ static void pvr_cmd_buffer_state_from_dynamic_inheritance(
+@@ -5124,7 +5842,7 @@ static void pvr_cmd_buffer_state_from_dynamic_inheritance(
  
     if (dr_info->attachment_count) {
        dr_info->attachments =
@@ -9592,7 +9737,7 @@ index 00d4efc..1c68013 100644
                     sizeof(*dr_info->attachments) * dr_info->attachment_count,
                     8,
                     VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-@@ -5491,8 +6193,12 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5491,8 +6209,12 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
            *    add that to the address provided here.
            */
           const pvr_dev_addr_t addr =
@@ -9607,7 +9752,7 @@ index 00d4efc..1c68013 100644
  
           PVR_WRITE(qword_buffer,
                     addr.addr,
-@@ -5519,7 +6225,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5519,7 +6241,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
               */
              addr = PVR_DEV_ADDR_OFFSET(
                 cmd_buffer->device->robustness_buffer->vma->dev_addr,
@@ -9617,7 +9762,7 @@ index 00d4efc..1c68013 100644
           } else {
              addr = PVR_DEV_ADDR_OFFSET(binding->buffer->dev_addr,
                                         binding->offset + attribute->offset);
-@@ -5546,10 +6253,10 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5546,10 +6269,10 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
              &cmd_buffer->vk.dynamic_graphics_state;
           uint32_t stride =
              dynamic_state->vi_binding_strides[ddmadt_src3->binding_index];
@@ -9630,7 +9775,7 @@ index 00d4efc..1c68013 100644
           uint64_t control_qword;
           uint32_t control_dword;
  
-@@ -5575,19 +6282,16 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5575,19 +6298,16 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
            * See also the pseudocode in pvr_pds_generate_vertex_primary_program()
            * before the "LAST DDMAD" mark, which explains how DDMAD(T) works.
            */
@@ -9660,7 +9805,7 @@ index 00d4efc..1c68013 100644
           }
           valid_buffer_size += dma_size;
  
-@@ -5610,7 +6314,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5610,7 +6330,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
              (struct pvr_const_map_entry_vertex_attribute_max_index *)entries;
           const struct pvr_vertex_binding *const binding =
              &state->vertex_bindings[attribute->binding_index];
@@ -9670,7 +9815,7 @@ index 00d4efc..1c68013 100644
           const uint32_t attribute_end =
              attribute->offset + attribute->attrib_size_in_bytes;
           const struct vk_dynamic_graphics_state *dynamic_state =
-@@ -5646,8 +6351,11 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5646,8 +6367,11 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
              (const struct pvr_const_map_entry_vertex_attribute_stride *)entries;
           const struct vk_dynamic_graphics_state *dynamic_state =
              &cmd_buffer->vk.dynamic_graphics_state;
@@ -9683,7 +9828,7 @@ index 00d4efc..1c68013 100644
  
           PVR_WRITE(dword_buffer,
                     stride,
-@@ -5699,6 +6407,47 @@ static VkResult pvr_flush_push_descriptors(
+@@ -5699,6 +6423,47 @@ static VkResult pvr_flush_push_descriptors(
     return VK_SUCCESS;
  }
  
@@ -9731,7 +9876,7 @@ index 00d4efc..1c68013 100644
  static VkResult pvr_setup_descriptor_mappings(
     struct pvr_cmd_buffer *const cmd_buffer,
     enum pvr_stage_allocation stage,
-@@ -5781,11 +6530,20 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -5781,11 +6546,20 @@ static VkResult pvr_setup_descriptor_mappings(
           descriptor_set = desc_state->sets[desc_set];
           assert(descriptor_set);
  
@@ -9757,7 +9902,7 @@ index 00d4efc..1c68013 100644
  
           if (result != VK_SUCCESS)
              return result;
-@@ -5797,6 +6555,49 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -5797,6 +6571,49 @@ static VkResult pvr_setup_descriptor_mappings(
        }
     }
  
@@ -9807,7 +9952,7 @@ index 00d4efc..1c68013 100644
     if (data->common.push_consts.range.count) {
        /* Handle running with undefined push constants. */
        if (!state->push_consts[stage].dev_addr.addr) {
-@@ -5906,7 +6707,7 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -5906,7 +6723,7 @@ static VkResult pvr_setup_descriptor_mappings(
        buffer++;
     }
  
@@ -9816,7 +9961,7 @@ index 00d4efc..1c68013 100644
        unsigned spill_block_size = data->common.spilled_temps * sizeof(uint32_t);
        spill_block_size = spill_block_size ? spill_block_size : sizeof(uint32_t);
  
-@@ -6208,6 +7009,38 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -6208,6 +7025,38 @@ static VkResult pvr_setup_descriptor_mappings(
        buffer++;
     }
  
@@ -9855,7 +10000,7 @@ index 00d4efc..1c68013 100644
     struct pvr_pds_upload pds_upload;
  
     pvr_cmd_buffer_upload_pds_data(cmd_buffer,
-@@ -6217,7 +7050,10 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -6217,7 +7066,10 @@ static VkResult pvr_setup_descriptor_mappings(
                                    &pds_upload);
  
     uint32_t *pds_data = pvr_bo_suballoc_get_map_addr(pds_upload.pvr_bo);
@@ -9867,7 +10012,7 @@ index 00d4efc..1c68013 100644
  
     *descriptor_data_offset_out =
        pds_upload.pvr_bo->dev_addr.addr -
-@@ -6719,23 +7555,32 @@ static void
+@@ -6719,23 +7571,32 @@ static void
  pvr_update_draw_state(struct pvr_cmd_buffer_state *const state,
                        const struct pvr_cmd_buffer_draw_state *const draw_state)
  {
@@ -9910,7 +10055,7 @@ index 00d4efc..1c68013 100644
        state->dirty.draw_base_instance = true;
     }
  
-@@ -7294,6 +8139,64 @@ pvr_get_geom_region_clip_align_size(struct pvr_device_info *const dev_info)
+@@ -7294,6 +8155,64 @@ pvr_get_geom_region_clip_align_size(struct pvr_device_info *const dev_info)
     return 16U + 16U * (!PVR_HAS_FEATURE(dev_info, tile_size_16x16));
  }
  
@@ -9975,7 +10120,7 @@ index 00d4efc..1c68013 100644
  static void
  pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
  {
-@@ -7306,10 +8209,12 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7306,10 +8225,12 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
     struct pvr_device_info *const dev_info =
        &cmd_buffer->device->pdevice->dev_info;
  
@@ -9992,7 +10137,7 @@ index 00d4efc..1c68013 100644
        struct pvr_depth_bias_state depth_bias = {
           .constant_factor = pvr_calculate_final_depth_bias_contant_factor(
              dev_info,
-@@ -7320,11 +8225,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7320,11 +8241,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
        };
  
        ppp_state->depthbias_scissor_indices.depthbias_index =
@@ -10010,7 +10155,7 @@ index 00d4efc..1c68013 100644
        header->pres_ispctl_dbsc = true;
     }
  
-@@ -7368,13 +8277,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7368,13 +8293,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
           word1.scw1_ymin = y;
        }
  
@@ -10027,7 +10172,7 @@ index 00d4efc..1c68013 100644
  
        /* Calculate region clip. */
  
-@@ -7408,8 +8319,11 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7408,8 +8335,11 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
        }
  
        ppp_state->depthbias_scissor_indices.scissor_index =
@@ -10041,7 +10186,7 @@ index 00d4efc..1c68013 100644
  
        util_dynarray_append(&cmd_buffer->scissor_array,
                             cmd_buffer->scissor_words);
-@@ -7639,20 +8553,57 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -7639,20 +8569,57 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
     struct pvr_pds_upload pds_coeff_program;
     VkResult result;
  
@@ -10107,7 +10252,7 @@ index 00d4efc..1c68013 100644
  
     const uint32_t pds_uniform_size =
        DIV_ROUND_UP(pdsc_program_data_size(descriptor_program) / sizeof(uint32_t),
-@@ -7696,8 +8647,7 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -7696,8 +8663,7 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
     pvr_csb_pack (&ppp_state->pds.texture_uniform_code_base,
                   TA_STATE_PDS_TEXUNICODEBASE,
                   tex_base) {
@@ -10117,7 +10262,7 @@ index 00d4efc..1c68013 100644
     }
  
     pvr_csb_pack (&ppp_state->pds.size_info1, TA_STATE_PDS_SIZEINFO1, info1) {
-@@ -7948,7 +8898,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -7948,7 +8914,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
                   "Following header check assumes 1 dword sized header.");
     /* If the header is empty we exit early and prevent a bo alloc of 0 size. */
     if (ppp_state_words[0] == 0)
@@ -10126,7 +10271,7 @@ index 00d4efc..1c68013 100644
  
     if (header->pres_ispctl) {
        pvr_csb_write_value(buffer_ptr, TA_STATE_ISPCTL, ppp_state->isp.control);
-@@ -8164,6 +9114,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8164,6 +9130,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
  
     pvr_csb_clear_relocation_mark(control_stream);
  
@@ -10134,7 +10279,7 @@ index 00d4efc..1c68013 100644
     if (emit_dbsc && cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
        struct pvr_deferred_cs_command cmd;
  
-@@ -8182,11 +9133,14 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8182,11 +9149,14 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
  
           pvr_csb_clear_relocation_mark(control_stream);
  
@@ -10150,7 +10295,7 @@ index 00d4efc..1c68013 100644
              },
           };
        } else {
-@@ -8288,6 +9242,10 @@ static inline bool pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
+@@ -8288,6 +9258,10 @@ static inline bool pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE) ||
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK) ||
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_OP) ||
@@ -10161,7 +10306,7 @@ index 00d4efc..1c68013 100644
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_ENABLE) ||
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_LINE_WIDTH) ||
            BITSET_TEST(dynamic_dirty,
-@@ -8378,12 +9336,16 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8378,12 +9352,16 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
  
     pvr_setup_isp_depth_bias_scissor_state(cmd_buffer);
  
@@ -10180,7 +10325,7 @@ index 00d4efc..1c68013 100644
        pvr_setup_viewport(cmd_buffer);
     }
  
-@@ -8465,8 +9427,9 @@ void pvr_arch_calculate_vertex_cam_size(const struct pvr_device_info *dev_info,
+@@ -8465,8 +9443,9 @@ void pvr_arch_calculate_vertex_cam_size(const struct pvr_device_info *dev_info,
        } else if (uvs_vertex_vector_size_in_dwords < (44U * 4U)) {
           *cam_size_out = 7U;
           *vs_max_instances_out = 8U;
@@ -10192,7 +10337,7 @@ index 00d4efc..1c68013 100644
                   uvs_vertex_vector_size_in_dwords < (64U * 4U)) {
           *cam_size_out = 7U;
           *vs_max_instances_out = 4U;
-@@ -8507,8 +9470,8 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8507,8 +9486,8 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
     /* FIXME: Assume all state is dirty for the moment. */
     struct pvr_device_info *const dev_info =
        &cmd_buffer->device->pdevice->dev_info;
@@ -10203,7 +10348,7 @@ index 00d4efc..1c68013 100644
     struct ROGUE_VDMCTRL_VDM_STATE0 header = { pvr_cmd_header(
        VDMCTRL_VDM_STATE0) };
     struct vk_dynamic_graphics_state *const dynamic_state =
-@@ -8523,7 +9486,7 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8523,7 +9502,7 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
     uint32_t cam_size;
  
     /* CAM Calculations and HW state take vertex size aligned to DWORDS. */
@@ -10212,7 +10357,15 @@ index 00d4efc..1c68013 100644
  
     pvr_arch_calculate_vertex_cam_size(dev_info,
                                        vs_data->vs.vtxouts,
-@@ -8688,14 +9651,16 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+@@ -8682,20 +9661,24 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+ 
+    sub_cmd->frag_uses_atomic_ops |= fs_data->common.uses.atomics;
+    sub_cmd->frag_has_side_effects |= fs_data->common.uses.side_effects;
++   sub_cmd->frag_uses_centroid |= fs_data->fs.uses.centroid;
++   sub_cmd->frag_partial_outputs |= fs_data->fs.uses.partial_outputs;
+    sub_cmd->frag_uses_texture_rw |= false;
+    sub_cmd->vertex_uses_texture_rw |= false;
+ 
     sub_cmd->view_index_wanted |= vs_data->common.multiview;
     sub_cmd->view_index_wanted |= fs_data->common.multiview;
  
@@ -10232,7 +10385,7 @@ index 00d4efc..1c68013 100644
     fstencil_writemask_zero = (dynamic_state->ds.stencil.front.write_mask == 0);
     bstencil_writemask_zero = (dynamic_state->ds.stencil.back.write_mask == 0);
  
-@@ -8761,15 +9726,53 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+@@ -8761,15 +9744,53 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
      * stage. In such cases we could avoid regenerating the descriptor PDS
      * program.
      */
@@ -10293,7 +10446,7 @@ index 00d4efc..1c68013 100644
        state->dirty.fragment_descriptors = true;
     }
  
-@@ -8819,6 +9822,7 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+@@ -8819,6 +9840,7 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
  
     vk_dynamic_graphics_state_clear_dirty(dynamic_state);
     state->dirty.gfx_desc_dirty = false;
@@ -10301,7 +10454,7 @@ index 00d4efc..1c68013 100644
     state->dirty.draw_base_instance = false;
     state->dirty.draw_variant = false;
     state->dirty.fragment_descriptors = false;
-@@ -9142,6 +10146,10 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+@@ -9142,6 +10164,10 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
  
     PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
  
@@ -10312,7 +10465,7 @@ index 00d4efc..1c68013 100644
     PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW);
  
     pvr_update_draw_state(state, &draw_state);
-@@ -9188,6 +10196,10 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+@@ -9188,6 +10214,10 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
  
     PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
  
@@ -10323,7 +10476,7 @@ index 00d4efc..1c68013 100644
     PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED);
  
     pvr_update_draw_state(state, &draw_state);
-@@ -9302,6 +10314,21 @@ end_cmd_draw_indirect:
+@@ -9302,6 +10332,21 @@ end_cmd_draw_indirect:
     PVR_TRACE_END_DRAW(cmd_buffer);
  }
  
@@ -10345,7 +10498,7 @@ index 00d4efc..1c68013 100644
  static VkResult
  pvr_cmd_buffer_insert_barrier_event(struct pvr_cmd_buffer *cmd_buffer,
                                      uint32_t src_stage_mask,
-@@ -9322,6 +10349,8 @@ pvr_cmd_buffer_insert_barrier_event(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9322,6 +10367,8 @@ pvr_cmd_buffer_insert_barrier_event(struct pvr_cmd_buffer *cmd_buffer,
        },
     };
  
@@ -10354,7 +10507,7 @@ index 00d4efc..1c68013 100644
     return pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
  }
  
-@@ -9347,6 +10376,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9347,6 +10394,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
     struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
     struct pvr_ppp_state *const ppp_state = &state->ppp_state;
     uint32_t stream0, stream1, stream2;
@@ -10362,7 +10515,7 @@ index 00d4efc..1c68013 100644
     pdsc_program **draw_program;
     VkResult result;
  
-@@ -9369,7 +10399,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9369,7 +10417,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
        },
     };
  
@@ -10371,7 +10524,7 @@ index 00d4efc..1c68013 100644
     *draw_program = pdsc_precomp_xfb_vertex_count_variant(NULL, 0);
     pdsc_finalize_program(*draw_program);
  
-@@ -9439,6 +10469,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9439,6 +10487,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
        ROGUE_TA_STATE_STREAM_OUT1_PDS_DATA_SIZE_UNIT_SIZE,
        cache_line_size,
        &draw_program_info->pds_program);
@@ -10379,7 +10532,7 @@ index 00d4efc..1c68013 100644
     if (result != VK_SUCCESS)
        return result;
  
-@@ -9458,6 +10489,25 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9458,6 +10507,25 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
     return VK_SUCCESS;
  }
  
@@ -10405,7 +10558,7 @@ index 00d4efc..1c68013 100644
  void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
                                                 uint32_t drawCount,
                                                 uint32_t firstInstance,
-@@ -9497,9 +10547,20 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+@@ -9497,9 +10565,20 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
  
     pvr_update_draw_state(state, &draw_state);
  
@@ -10429,7 +10582,7 @@ index 00d4efc..1c68013 100644
     if (result != VK_SUCCESS)
        return;
  
-@@ -9544,6 +10605,13 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+@@ -9544,6 +10623,13 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
     if (result != VK_SUCCESS)
        return;
  
@@ -10443,7 +10596,7 @@ index 00d4efc..1c68013 100644
     /* Save the required fields before clearing render_pass_info struct. */
     attachments = state->render_pass_info.attachments;
     clear_values = state->render_pass_info.clear_values;
-@@ -9554,9 +10622,56 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+@@ -9554,9 +10640,56 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
     state->render_pass_info.clear_values = clear_values;
  }
  
@@ -10502,7 +10655,7 @@ index 00d4efc..1c68013 100644
  {
     struct vk_dynamic_graphics_state *const dynamic_state =
        &cmd_buffer->vk.dynamic_graphics_state;
-@@ -9567,17 +10682,23 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9567,17 +10700,23 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        util_dynarray_num_elements(&cmd_buffer->scissor_array,
                                   struct pvr_scissor_words);
  
@@ -10533,7 +10686,7 @@ index 00d4efc..1c68013 100644
           struct pvr_suballoc_bo *suballoc_bo;
           uint32_t ppp_state[num_dwords];
           VkResult result;
-@@ -9587,8 +10708,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9587,8 +10726,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           }
  
           pvr_csb_pack (&ppp_state[1], TA_STATE_ISPDBSC, ispdbsc) {
@@ -10544,7 +10697,7 @@ index 00d4efc..1c68013 100644
           }
  
           result = pvr_arch_cmd_buffer_upload_general(cmd_buffer,
-@@ -9598,12 +10719,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9598,12 +10737,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           if (result != VK_SUCCESS)
              return result;
  
@@ -10559,7 +10712,7 @@ index 00d4efc..1c68013 100644
              state.addrlsb = suballoc_bo->dev_addr;
           }
  
-@@ -9611,10 +10732,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9611,10 +10750,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        }
  
        case PVR_DEFERRED_CS_COMMAND_TYPE_DBSC2: {
@@ -10576,7 +10729,7 @@ index 00d4efc..1c68013 100644
  
           uint32_t *const addr =
              (uint32_t *)pvr_bo_suballoc_get_map_addr(cmd->dbsc2.ppp_cs_bo) +
-@@ -9623,8 +10746,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9623,8 +10764,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           assert(pvr_bo_suballoc_get_map_addr(cmd->dbsc2.ppp_cs_bo));
  
           pvr_csb_pack (addr, TA_STATE_ISPDBSC, ispdbsc) {
@@ -10587,7 +10740,7 @@ index 00d4efc..1c68013 100644
           }
  
           break;
-@@ -9648,6 +10771,43 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9648,6 +10789,43 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
     return VK_SUCCESS;
  }
  
@@ -10631,7 +10784,7 @@ index 00d4efc..1c68013 100644
  /* Caller needs to make sure that it ends the current sub_cmd. This function
   * only creates a copy of sec_sub_cmd and links it to the cmd_buffer's
   * sub_cmd list.
-@@ -9745,6 +10905,10 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9745,6 +10923,10 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
                          sec_sub_cmd,
                          &sec_cmd_buffer->sub_cmds,
                          link) {
@@ -10642,7 +10795,7 @@ index 00d4efc..1c68013 100644
        /* Only graphics secondary execution supported within a renderpass. */
        assert(sec_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
  
-@@ -9770,22 +10934,23 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9770,22 +10952,23 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        }
  
        if (pvr_cmd_uses_deferred_cs_cmds(sec_cmd_buffer)) {
@@ -10678,7 +10831,7 @@ index 00d4efc..1c68013 100644
           if (result != VK_SUCCESS)
              return result;
  
-@@ -9810,6 +10975,16 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9810,6 +10993,20 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           MIN2(primary_sub_cmd->gfx.max_tiles_in_flight,
                sec_sub_cmd->gfx.max_tiles_in_flight);
  
@@ -10689,13 +10842,17 @@ index 00d4efc..1c68013 100644
 +         sec_sub_cmd->gfx.frag_uses_atomic_ops;
 +      primary_sub_cmd->gfx.frag_has_side_effects |=
 +         sec_sub_cmd->gfx.frag_has_side_effects;
++      primary_sub_cmd->gfx.frag_uses_centroid |=
++         sec_sub_cmd->gfx.frag_uses_centroid;
++      primary_sub_cmd->gfx.frag_partial_outputs |=
++         sec_sub_cmd->gfx.frag_partial_outputs;
 +      primary_sub_cmd->gfx.has_depth_feedback |=
 +         sec_sub_cmd->gfx.has_depth_feedback;
 +
        /* Pass loaded depth/stencil usage from secondary command buffer. */
        if (sec_sub_cmd->gfx.depth_usage == PVR_DEPTH_STENCIL_USAGE_NEEDED)
           primary_sub_cmd->gfx.depth_usage = PVR_DEPTH_STENCIL_USAGE_NEEDED;
-@@ -9824,25 +10999,32 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9824,25 +11021,32 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        if (sec_sub_cmd->gfx.modifies_stencil)
           primary_sub_cmd->gfx.modifies_stencil = true;
  
@@ -10741,7 +10898,7 @@ index 00d4efc..1c68013 100644
           result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
                                                      PVR_SUB_CMD_TYPE_GRAPHICS);
           if (result != VK_SUCCESS)
-@@ -9853,8 +11035,8 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9853,8 +11057,8 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           /* Use existing render setup, but load color attachments from HW
            * Background object.
            */
@@ -10752,7 +10909,7 @@ index 00d4efc..1c68013 100644
           primary_sub_cmd->gfx.empty_cmd = false;
        }
  
-@@ -10246,10 +11428,9 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
+@@ -10246,10 +11450,9 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
     if (result != VK_SUCCESS)
        return result;
  
@@ -10766,7 +10923,7 @@ index 00d4efc..1c68013 100644
  
     /* Use existing render setup, but load color attachments from HW BGOBJ */
     cmd_buffer->state.current_sub_cmd->gfx.barrier_load = true;
-@@ -10258,7 +11439,6 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
+@@ -10258,7 +11461,6 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
  
     cmd_buffer->state.current_sub_cmd->is_dynamic_render =
        prev_sub_cmd->is_dynamic_render;
@@ -10774,7 +10931,7 @@ index 00d4efc..1c68013 100644
  
     return VK_SUCCESS;
  }
-@@ -10321,6 +11501,15 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+@@ -10321,6 +11523,15 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
        state->barriers_needed[stage] &= ~src_stage_mask;
     }
  
@@ -10790,7 +10947,7 @@ index 00d4efc..1c68013 100644
     if (src_stage_mask == 0 || dst_stage_mask == 0) {
        is_barrier_needed = false;
     } else if (src_stage_mask == PVR_PIPELINE_STAGE_GEOM_BIT &&
-@@ -10453,7 +11642,7 @@ void PVR_PER_ARCH(CmdSetEvent2)(VkCommandBuffer commandBuffer,
+@@ -10453,7 +11664,7 @@ void PVR_PER_ARCH(CmdSetEvent2)(VkCommandBuffer commandBuffer,
        .type = PVR_EVENT_TYPE_SET,
        .set_reset = {
           .event = event,
@@ -10799,7 +10956,7 @@ index 00d4efc..1c68013 100644
        },
     };
  
-@@ -10506,6 +11695,7 @@ void PVR_PER_ARCH(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
+@@ -10506,6 +11717,7 @@ void PVR_PER_ARCH(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
           mask |= info->pImageMemoryBarriers[j].dstStageMask;
  
        stage_masks[i] = pvr_stage_mask_dst(mask);
@@ -11840,7 +11997,7 @@ index 74627bb..491e3d5 100644
        if (dep->srcSubpass != VK_SUBPASS_EXTERNAL &&
            dep->dstSubpass != VK_SUBPASS_EXTERNAL &&
 diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
-index 0038c96..cdb6321 100644
+index 0038c96..060be8a 100644
 --- a/src/imagination/vulkan/pvr_arch_pipeline.c
 +++ b/src/imagination/vulkan/pvr_arch_pipeline.c
 @@ -43,6 +43,7 @@
@@ -12084,7 +12241,46 @@ index 0038c96..cdb6321 100644
  static void pvr_alloc_fs_varyings(pco_data *data, nir_shader *nir)
  {
     uint64_t vars_mask = nir->info.inputs_read &
-@@ -1922,6 +2021,9 @@ static void pvr_init_descriptors(pco_data *data,
+@@ -1770,6 +1869,38 @@ static void pvr_setup_fs_input_attachments_mrt(pco_data *data,
+    }
+ }
+ 
++/**
++ * \brief Finds out if a draw leaves some of the render targets alone.
++ *
++ * What's behind has to be kept in them. An opaque draw would have it removed by
++ * hidden surface removal.
++ */
++static void pvr_setup_fs_unwritten_outputs(pco_data *data, nir_shader *nir)
++{
++   pco_fs_data *fs = &data->fs;
++   bool written = false;
++   bool unwritten = false;
++
++   for (unsigned u = 0; u < ARRAY_SIZE(fs->blend_opts.rt); ++u) {
++      const gl_frag_result location = FRAG_RESULT_DATA0 + u;
++
++      if (location == fs->z_replicate ||
++          fs->output_formats[location] == PIPE_FORMAT_NONE) {
++         continue;
++      }
++
++      if (fs->blend_opts.rt[u].colormask &&
++          nir_find_variable_with_location(nir, nir_var_shader_out, location)) {
++         written = true;
++      } else {
++         unwritten = true;
++      }
++   }
++
++   fs->uses.fbfetch |= unwritten;
++   fs->uses.partial_outputs = written && unwritten;
++}
++
+ static void pvr_setup_fs_blend(pco_data *data)
+ {
+    unsigned num_blend_consts = util_bitcount(data->fs.blend_consts_needed);
+@@ -1922,6 +2053,9 @@ static void pvr_init_descriptors(pco_data *data,
  
           binding_data->is_inline_ubo = layout_binding->type ==
                                         VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
@@ -12094,7 +12290,7 @@ index 0038c96..cdb6321 100644
        }
     }
  }
-@@ -2115,7 +2217,7 @@ pvr_preprocess_shader_data(pco_data *data,
+@@ -2115,7 +2249,7 @@ pvr_preprocess_shader_data(pco_data *data,
     }
  
     case MESA_SHADER_FRAGMENT: {
@@ -12103,7 +12299,7 @@ index 0038c96..cdb6321 100644
        if (pGraphicsCreateInfo->renderPass) {
           VK_FROM_HANDLE(pvr_render_pass, pass, pGraphicsCreateInfo->renderPass);
           const struct pvr_render_subpass *const subpass =
-@@ -2154,6 +2256,29 @@ pvr_preprocess_shader_data(pco_data *data,
+@@ -2154,6 +2288,29 @@ pvr_preprocess_shader_data(pco_data *data,
        if (state->ms)
           data->fs.uses.alpha_to_coverage = state->ms->alpha_to_coverage_enable;
  
@@ -12133,7 +12329,7 @@ index 0038c96..cdb6321 100644
        if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
            (state->cb && state->cb->color_write_enables !=
                             BITFIELD_MASK(MESA_VK_MAX_COLOR_ATTACHMENTS))) {
-@@ -2188,6 +2313,11 @@ static void pvr_postprocess_shader_data(pco_data *data,
+@@ -2188,6 +2345,11 @@ static void pvr_postprocess_shader_data(pco_data *data,
  {
     const VkGraphicsPipelineCreateInfo *pGraphicsCreateInfo = pCreateInfo;
  
@@ -12145,7 +12341,11 @@ index 0038c96..cdb6321 100644
     if (data->common.uses.preamble) {
        data->common.preamble.start = data->common.shareds;
        data->common.shareds += data->common.preamble.count;
-@@ -2224,6 +2354,7 @@ static void pvr_postprocess_shader_data(pco_data *data,
+@@ -2221,9 +2383,11 @@ static void pvr_postprocess_shader_data(pco_data *data,
+          pvr_setup_fs_input_attachments_mrt(data, nir, mrt_setup);
+       }
+ 
++      pvr_setup_fs_unwritten_outputs(data, nir);
        pvr_setup_fs_blend(data);
        pvr_setup_fs_tile_buffers(data);
        pvr_setup_fs_sample_locations(data);
@@ -12153,7 +12353,7 @@ index 0038c96..cdb6321 100644
  
        /* TODO: push consts, blend consts, dynamic state, etc. */
        break;
-@@ -2247,12 +2378,13 @@ static void pvr_postprocess_shader_data(pco_data *data,
+@@ -2247,12 +2411,13 @@ static void pvr_postprocess_shader_data(pco_data *data,
  static void pvr_early_init_shader_data(pco_data *data,
                                         nir_shader *nir,
                                         const void *pCreateInfo,
@@ -12169,7 +12369,7 @@ index 0038c96..cdb6321 100644
  
     data->common.null_descriptor = device->vk.enabled_features.nullDescriptor;
  
-@@ -2610,6 +2742,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2610,6 +2775,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     struct pvr_pds_vertex_dma vtx_dma_descriptions[PVR_MAX_VERTEX_ATTRIB_DMAS];
     uint32_t vtx_dma_count = 0;
     bool build_fs_passthrough = false;
@@ -12177,7 +12377,7 @@ index 0038c96..cdb6321 100644
  
     for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
        size_t stage_index = gfx_pipeline->stage_indices[stage];
-@@ -2629,9 +2762,18 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2629,9 +2795,18 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
        if (result != VK_SUCCESS)
           goto err_free_build_context;
  
@@ -12196,7 +12396,7 @@ index 0038c96..cdb6321 100644
                                   device);
        pco_preprocess_nir(pco_ctx, nir_shaders[stage], &shader_data[stage]);
     }
-@@ -2704,8 +2846,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2704,8 +2879,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                    &mrt_setup);
     }
  
@@ -12208,7 +12408,7 @@ index 0038c96..cdb6321 100644
  
     for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
        pco_shader **pco = &pco_shaders[stage];
-@@ -2775,6 +2919,25 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2775,6 +2952,25 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
        pvr_fragment_state_save(gfx_pipeline, *fs);
        fragment_state->is_passthrough = build_fs_passthrough;
  
@@ -12234,7 +12434,7 @@ index 0038c96..cdb6321 100644
        if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR ||
            gfx_pipeline->base.pipeline_flags &
               VK_PIPELINE_CREATE_2_CAPTURE_STATISTICS_BIT_KHR) {
-@@ -2818,6 +2981,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2818,6 +3014,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
        &gfx_pipeline->vs_data,
        vtx_dma_descriptions,
        vtx_dma_count,
@@ -13295,7 +13495,7 @@ index 1fc3116..d98e1e9 100644
  void pvr_clear_attachments_render_init(struct pvr_cmd_buffer *cmd_buffer,
                                         const VkClearAttachment *attachment,
 diff --git a/src/imagination/vulkan/pvr_bo.c b/src/imagination/vulkan/pvr_bo.c
-index 629c4f8..fa95d3f 100644
+index 629c4f8..56e7354 100644
 --- a/src/imagination/vulkan/pvr_bo.c
 +++ b/src/imagination/vulkan/pvr_bo.c
 @@ -29,6 +29,7 @@
@@ -13371,7 +13571,19 @@ index 629c4f8..fa95d3f 100644
  
     result = device->ws->ops->buffer_create(device->ws,
                                             size,
-@@ -459,6 +497,48 @@ void pvr_bo_cpu_unmap(struct pvr_device *device, struct pvr_bo *pvr_bo)
+@@ -373,6 +411,11 @@ VkResult pvr_bo_alloc(struct pvr_device *device,
+       VG(VALGRIND_MAKE_MEM_DEFINED(pvr_bo->bo->map, pvr_bo->bo->size));
+    }
+ 
++   /* The winsys may have rounded the size up to more than a page of the heap.
++    * Users like the suballocators go by the size of the BO, so map all of it.
++    */
++   size = pvr_bo->bo->size;
++
+    result = device->ws->ops->heap_alloc(heap, size, alignment, &pvr_bo->vma);
+    if (result != VK_SUCCESS)
+       goto err_buffer_unmap;
+@@ -459,6 +502,48 @@ void pvr_bo_cpu_unmap(struct pvr_device *device, struct pvr_bo *pvr_bo)
     device->ws->ops->buffer_unmap(bo, false);
  }
  
@@ -13420,7 +13632,7 @@ index 629c4f8..fa95d3f 100644
  /**
   * \brief Interface to free the buffer object.
   *
-@@ -475,6 +555,37 @@ void pvr_bo_free(struct pvr_device *device, struct pvr_bo *pvr_bo)
+@@ -475,6 +560,37 @@ void pvr_bo_free(struct pvr_device *device, struct pvr_bo *pvr_bo)
     if (!p_atomic_dec_zero(&pvr_bo->ref_count))
        return;
  
@@ -13458,7 +13670,7 @@ index 629c4f8..fa95d3f 100644
  #if defined(HAVE_VALGRIND)
     vk_free(&device->vk.alloc, pvr_bo->bo->vbits);
  #endif /* defined(HAVE_VALGRIND) */
-@@ -622,11 +733,19 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
+@@ -622,11 +738,19 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
     }
  
     if (!allocator->bo) {
@@ -13479,7 +13691,7 @@ index 629c4f8..fa95d3f 100644
                              &allocator->bo);
        if (result != VK_SUCCESS) {
           vk_free(&allocator->device->vk.alloc, suballoc_bo);
-@@ -664,6 +783,12 @@ void pvr_bo_suballoc_free(struct pvr_suballoc_bo *suballoc_bo)
+@@ -664,6 +788,12 @@ void pvr_bo_suballoc_free(struct pvr_suballoc_bo *suballoc_bo)
     if (!suballoc_bo)
        return;
  
@@ -13533,8 +13745,20 @@ index bf9c22a..15d1455 100644
  struct pvr_bo *pvr_bo_store_lookup(struct pvr_device *device,
                                     pvr_dev_addr_t addr);
  bool pvr_bo_store_dump(struct pvr_device *device);
+diff --git a/src/imagination/vulkan/pvr_clear.h b/src/imagination/vulkan/pvr_clear.h
+index 8fc99a8..62c85e4 100644
+--- a/src/imagination/vulkan/pvr_clear.h
++++ b/src/imagination/vulkan/pvr_clear.h
+@@ -149,6 +149,7 @@ VkResult pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+    struct pvr_device *device,
+    const struct pvr_suballoc_bo *usc_shader_bo,
+    const struct pvr_suballoc_bo *vertices_bo,
++   uint32_t base_array_layer,
+    struct pvr_pds_upload *const upload_out);
+ 
+ static inline uint32_t
 diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
-index d6320af..3d1814b 100644
+index d6320af..8813204 100644
 --- a/src/imagination/vulkan/pvr_cmd_buffer.h
 +++ b/src/imagination/vulkan/pvr_cmd_buffer.h
 @@ -16,11 +16,14 @@
@@ -13586,7 +13810,24 @@ index d6320af..3d1814b 100644
     struct pvr_bo *multiview_ctrl_stream;
     uint32_t multiview_ctrl_stream_stride;
  
-@@ -410,7 +427,8 @@ struct pvr_deferred_cs_command {
+@@ -201,6 +218,16 @@ struct pvr_sub_cmd_gfx {
+     */
+    bool frag_has_side_effects;
+ 
++   /* True if any fragment shader used in this sub command interpolates inputs
++    * at the centroid.
++    */
++   bool frag_uses_centroid;
++
++   /* True if any fragment shader used in this sub command writes to some of the
++    * render targets, but not to all of them.
++    */
++   bool frag_partial_outputs;
++
+    /* True if any vertex shader used in this sub command contains both
+     * texture reads and texture writes.
+     */
+@@ -410,7 +437,8 @@ struct pvr_deferred_cs_command {
        struct {
           struct pvr_ppp_dbsc state;
  
@@ -13596,7 +13837,7 @@ index d6320af..3d1814b 100644
        } dbsc;
  
        struct {
-@@ -505,6 +523,25 @@ struct pvr_cmd_buffer_state {
+@@ -505,6 +533,25 @@ struct pvr_cmd_buffer_state {
  
     VkFormat depth_format;
  
@@ -13622,7 +13863,7 @@ index d6320af..3d1814b 100644
     struct {
        bool compute_pipeline_binding : 1;
        bool compute_desc_dirty : 1;
-@@ -519,6 +556,12 @@ struct pvr_cmd_buffer_state {
+@@ -519,6 +566,12 @@ struct pvr_cmd_buffer_state {
  
        bool isp_userpass : 1;
  
@@ -13635,7 +13876,7 @@ index d6320af..3d1814b 100644
        /* Some draw state needs to be tracked for changes between draw calls
         * i.e. if we get a draw with baseInstance=0, followed by a call with
         * baseInstance=1 that needs to cause us to select a different PDS
-@@ -558,29 +601,12 @@ struct pvr_cmd_buffer_state {
+@@ -558,29 +611,12 @@ struct pvr_cmd_buffer_state {
     uint32_t pds_vertex_attrib_offset;
  
     uint32_t pds_fragment_descriptor_data_offset;
@@ -13668,7 +13909,7 @@ index d6320af..3d1814b 100644
  struct pvr_cmd_buffer {
     struct vk_command_buffer vk;
  
-@@ -596,6 +622,10 @@ struct pvr_cmd_buffer {
+@@ -596,6 +632,10 @@ struct pvr_cmd_buffer {
     struct util_dynarray scissor_array;
     struct pvr_scissor_words scissor_words;
  
@@ -13679,7 +13920,7 @@ index d6320af..3d1814b 100644
     struct pvr_cmd_buffer_state state;
  
     /* List of struct pvr_deferred_cs_command control stream related commands to
-@@ -610,6 +640,23 @@ struct pvr_cmd_buffer {
+@@ -610,6 +650,23 @@ struct pvr_cmd_buffer {
     /* List of pvr_bo structs associated with this cmd buffer. */
     struct list_head bo_list;
  
@@ -15208,7 +15449,7 @@ index 0bbab5f..b69c74f 100644
  struct pvr_tq_props {};
  
 diff --git a/src/imagination/vulkan/rogue/pvr_blit.c b/src/imagination/vulkan/rogue/pvr_blit.c
-index c141ec2..88334ab 100644
+index c141ec2..8dffac9 100644
 --- a/src/imagination/vulkan/rogue/pvr_blit.c
 +++ b/src/imagination/vulkan/rogue/pvr_blit.c
 @@ -224,6 +224,7 @@ static void pvr_setup_transfer_surface(struct pvr_device *device,
@@ -15407,7 +15648,28 @@ index c141ec2..88334ab 100644
           height = MIN2(height, PVR_MAX_TRANSFER_SIZE_IN_TEXELS);
        } else {
           width = texels;
-@@ -2400,8 +2536,12 @@ static void pvr_clear_attachments(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2323,6 +2459,8 @@ static void pvr_clear_attachments(struct pvr_cmd_buffer *cmd_buffer,
+          template =
+             cmd_buffer->device->static_clear_state->ppp_templates[template_idx];
+ 
++         template.config.ispctl.upass = pass_info->isp_userpass;
++
+          if (attachment->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+             /* clang-format off */
+             template.config.ispa.sref =
+@@ -2390,8 +2528,10 @@ static void pvr_clear_attachments(struct pvr_cmd_buffer *cmd_buffer,
+          if (vs_has_rt_id_output) {
+             result = pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+                cmd_buffer->device,
+-               cmd_buffer->device->static_clear_state->usc_vertex_shader_bo,
++               cmd_buffer->device->static_clear_state
++                  ->usc_multi_layer_vertex_shader_bo,
+                vertices_bo,
++               clear_rect->baseArrayLayer,
+                &pds_program_upload);
+          } else {
+             result = pvr_pds_clear_vertex_shader_program_create_and_upload(
+@@ -2400,8 +2540,12 @@ static void pvr_clear_attachments(struct pvr_cmd_buffer *cmd_buffer,
                 vertices_bo,
                 &pds_program_upload);
           }
@@ -15421,8 +15683,41 @@ index c141ec2..88334ab 100644
  
           vdm_cs_size_in_dw =
              pvr_clear_vdm_state_get_size_in_dw(dev_info,
+diff --git a/src/imagination/vulkan/rogue/pvr_clear.c b/src/imagination/vulkan/rogue/pvr_clear.c
+index c1f1a8c..82445da 100644
+--- a/src/imagination/vulkan/rogue/pvr_clear.c
++++ b/src/imagination/vulkan/rogue/pvr_clear.c
+@@ -597,6 +597,7 @@ VkResult pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+    struct pvr_device *device,
+    const struct pvr_suballoc_bo *usc_shader_bo,
+    const struct pvr_suballoc_bo *vertices_bo,
++   uint32_t base_array_layer,
+    struct pvr_pds_upload *const upload_out)
+ {
+    pdsc_program *vertex_shader = device->pdsc_precomp_programs.vertex_shader;
+@@ -619,10 +620,12 @@ VkResult pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+    uint32_t stream_count =
+       PVR_CLEAR_VERTEX_COUNT * PVR_CLEAR_VERTEX_COORDINATES / sizeof(uint32_t);
+    uint32_t stream_stride = PVR_CLEAR_VERTEX_COORDINATES * sizeof(uint32_t);
++   /* There's an instance for each layer. */
+    pdsc_patch_vertex_shader(vertex_shader,
+                             stream_count,
+                             vertices_bo->dev_addr.addr,
+                             stream_stride,
++                            base_array_layer,
+                             true,
+                             3,
+                             0,
+@@ -662,6 +665,7 @@ VkResult pvr_pds_clear_vertex_shader_program_create_and_upload(
+                             stream_count,
+                             vertices_bo->dev_addr.addr,
+                             stream_stride,
++                            0,
+                             false,
+                             0,
+                             0,
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
-index 2dcbcdd..3f6c11b 100644
+index 2dcbcdd..cb870fa 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
 @@ -105,6 +105,13 @@ static void pvr_drm_finish_heaps(struct pvr_drm_winsys *const drm_ws)
@@ -15439,7 +15734,23 @@ index 2dcbcdd..3f6c11b 100644
     if (!pvr_winsys_helper_winsys_heap_finish(&drm_ws->general_heap.base))
        vk_errorf(NULL, VK_ERROR_UNKNOWN, "General heap in use, can't deinit");
  }
-@@ -624,6 +631,7 @@ static VkResult pvr_drm_setup_heaps(struct pvr_drm_winsys *const drm_ws)
+@@ -358,6 +365,15 @@ pvr_drm_override_features(struct pvr_drm_winsys *drm_ws,
+       dev_info->features.has_gs_rta_support = false;
+    }
+ 
++   /* FIXME: On the BXM-4-64 the FW counts the active render targets correctly,
++    * but then renders the first one that many times, so the other layers are
++    * never written. Clear them with transfers instead.
++    */
++   if (dev_info->ident.b == 36 && dev_info->ident.v == 56 &&
++       dev_info->ident.n == 104 && dev_info->ident.c == 183) {
++      dev_info->features.has_gs_rta_support = false;
++   }
++
+    return result;
+ }
+ 
+@@ -624,6 +640,7 @@ static VkResult pvr_drm_setup_heaps(struct pvr_drm_winsys *const drm_ws)
        [DRM_PVR_HEAP_RGNHDR] = &drm_ws->rgn_hdr_heap.base,
        [DRM_PVR_HEAP_VIS_TEST] = &drm_ws->vis_test_heap.base,
        [DRM_PVR_HEAP_TRANSFER_FRAG] = &drm_ws->transfer_frag_heap.base,
@@ -15447,7 +15758,7 @@ index 2dcbcdd..3f6c11b 100644
     };
  
  /* PVR_HEAP_COUNT_MAX_SUPPORTED tracks the largest range that includes all
-@@ -706,6 +714,11 @@ static VkResult pvr_drm_setup_heaps(struct pvr_drm_winsys *const drm_ws)
+@@ -706,6 +723,11 @@ static VkResult pvr_drm_setup_heaps(struct pvr_drm_winsys *const drm_ws)
           if (!present)
              continue;
           break;
@@ -15459,7 +15770,7 @@ index 2dcbcdd..3f6c11b 100644
        default:
           break;
        }
-@@ -731,11 +744,12 @@ static VkResult pvr_drm_setup_heaps(struct pvr_drm_winsys *const drm_ws)
+@@ -731,11 +753,12 @@ static VkResult pvr_drm_setup_heaps(struct pvr_drm_winsys *const drm_ws)
        winsys_heaps[i]->page_size = 1 << array[i].page_size_log2;
        winsys_heaps[i]->log2_page_size = array[i].page_size_log2;
  
@@ -15477,7 +15788,7 @@ index 2dcbcdd..3f6c11b 100644
  
        winsys_heaps[i]->static_data_offsets =
           static_data_descriptions[i].offsets;
-@@ -768,6 +782,10 @@ err_pvr_drm_heap_finish_all_heaps:
+@@ -768,6 +791,10 @@ err_pvr_drm_heap_finish_all_heaps:
           if (drm_ws->rgn_hdr_heap_present)
              break;
           continue;

@@ -3,8 +3,8 @@
 Makes the open source Mesa driver (`pvr` Vulkan, OpenGL through `zink`) work and run fast on the
 Orange Pi 4 Pro, with the board's own 6.6 kernel. No closed driver files are used or included.
 
-**Status: draft, experimental.** Tested on one board. Not a conformant Vulkan driver, and the
-Vulkan CTS has not been run yet. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+**Status: draft, experimental.** Tested on one board. Not a conformant Vulkan driver. Samples
+of the Vulkan CTS pass, the full list has not been run yet. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## How fast is it?
 
