@@ -1,0 +1,15 @@
+#ifndef PVR_RENAME_H
+#define PVR_RENAME_H
+#define drm_gpuva_find pvrk_drm_gpuva_find
+#define drm_gpuva_find_first pvrk_drm_gpuva_find_first
+#define drm_gpuva_find_next pvrk_drm_gpuva_find_next
+#define drm_gpuva_find_prev pvrk_drm_gpuva_find_prev
+#define drm_gpuva_insert pvrk_drm_gpuva_insert
+#define drm_gpuva_link pvrk_drm_gpuva_link
+#define drm_gpuva_map pvrk_drm_gpuva_map
+#define drm_gpuva_ops_free pvrk_drm_gpuva_ops_free
+#define drm_gpuva_remap pvrk_drm_gpuva_remap
+#define drm_gpuva_remove pvrk_drm_gpuva_remove
+#define drm_gpuva_unlink pvrk_drm_gpuva_unlink
+#define drm_gpuva_unmap pvrk_drm_gpuva_unmap
+#endif
