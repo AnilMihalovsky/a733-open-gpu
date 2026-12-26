@@ -1,7 +1,8 @@
 # Known issues
 
 **Not tested**
-- The Vulkan CTS has only been run in part, see below. The OpenGL ones (dEQP, piglit) have never been run.
+- The OpenGL conformance tests (dEQP, piglit) have never been run. For the Vulkan CTS, see below.
+- Memory imported from a camera or a video decoder. The CTS only covers imports from a DMA heap.
 - Only one board (Orange Pi 4 Pro, 6 GB, kernel 6.6.98-vendor-sun60iw2) was used.
 - The module built from this repository has not been loaded. Its code and data are byte-identical to the
   module that was tested, only the translated messages differ.
@@ -13,10 +14,19 @@
 - Leaks: creating and deleting textures, buffers, programs, queries and contexts 125 to 1500 times leaves no
   GPU memory behind (`tests/sizinti.c`).
 
-- Vulkan CTS 1.4.7.1, three samples of 1% each (2026-12-25): 10,722 tests passed, none failed that aren't in
-  Mesa's list of expected failures for the similar BXS-4-64 (2 were), about 85,700 were skipped because the
-  feature isn't supported. No GPU resets. The first sample ever, on the first published build, had 27
-  failures; 12 of them came from this driver and 15 from Mesa itself.
+- Vulkan CTS 1.4.7.1, the full list (2026-12-25 to 26, on the previous build): 357,659 tests passed, 60 failed,
+  160 failed which are in Mesa's list of expected failures for the similar BXS-4-64, about 2.86 million were
+  skipped because the feature isn't supported. The 60 failures:
+  - 56 came from one bug of this driver. `VK_EXT_map_memory_placed` mapped more than what was asked for and
+    could overwrite another mapping. Fixed.
+  - 3 needed memory which was imported from elsewhere (`dma_heap_memory`). It couldn't be mapped to the CPU,
+    which is the same with unmodified Mesa, or to a GPU heap with 16 KB pages. Fixed.
+  - 1 (`info.device_extension_dependencies`) is caused by the Vulkan loader of the board's Debian (1.4.309). It
+    hides `VK_KHR_surface_maintenance1`, which it doesn't know yet.
+- With these fixes, the failing groups and four new samples of 1% passed: 14,474 tests, no failures, no GPU
+  resets. The full list has not been run again.
+- The full run also had 17 GPU resets which didn't make a test fail, in 2 of its 20 parts. They didn't happen
+  again when the same tests were repeated once. The cause isn't known.
 
 **Kernel module**
 - Unloading the module doesn't stop the firmware properly.

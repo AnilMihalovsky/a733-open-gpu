@@ -13495,7 +13495,7 @@ index 1fc3116..d98e1e9 100644
  void pvr_clear_attachments_render_init(struct pvr_cmd_buffer *cmd_buffer,
                                         const VkClearAttachment *attachment,
 diff --git a/src/imagination/vulkan/pvr_bo.c b/src/imagination/vulkan/pvr_bo.c
-index 629c4f8..56e7354 100644
+index 629c4f8..7656208 100644
 --- a/src/imagination/vulkan/pvr_bo.c
 +++ b/src/imagination/vulkan/pvr_bo.c
 @@ -29,6 +29,7 @@
@@ -13571,7 +13571,15 @@ index 629c4f8..56e7354 100644
  
     result = device->ws->ops->buffer_create(device->ws,
                                             size,
-@@ -373,6 +411,11 @@ VkResult pvr_bo_alloc(struct pvr_device *device,
+@@ -366,13 +404,18 @@ VkResult pvr_bo_alloc(struct pvr_device *device,
+       goto err_free_bo;
+ 
+    if (flags & PVR_BO_ALLOC_FLAG_CPU_MAPPED) {
+-      result = device->ws->ops->buffer_map(pvr_bo->bo, NULL);
++      result = device->ws->ops->buffer_map(pvr_bo->bo, NULL, pvr_bo->bo->size);
+       if (result != VK_SUCCESS)
+          goto err_buffer_destroy;
+ 
        VG(VALGRIND_MAKE_MEM_DEFINED(pvr_bo->bo->map, pvr_bo->bo->size));
     }
  
@@ -13583,6 +13591,15 @@ index 629c4f8..56e7354 100644
     result = device->ws->ops->heap_alloc(heap, size, alignment, &pvr_bo->vma);
     if (result != VK_SUCCESS)
        goto err_buffer_unmap;
+@@ -420,7 +463,7 @@ VkResult pvr_bo_cpu_map(struct pvr_device *device, struct pvr_bo *pvr_bo)
+ {
+    assert(!pvr_bo->bo->map);
+ 
+-   return device->ws->ops->buffer_map(pvr_bo->bo, NULL);
++   return device->ws->ops->buffer_map(pvr_bo->bo, NULL, pvr_bo->bo->size);
+ }
+ 
+ /**
 @@ -459,6 +502,48 @@ void pvr_bo_cpu_unmap(struct pvr_device *device, struct pvr_bo *pvr_bo)
     device->ws->ops->buffer_unmap(bo, false);
  }
@@ -14275,7 +14292,7 @@ index 0000000..4897ae8
 +
 +#endif /* PVR_DBSC_TABLE_H */
 diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
-index ca82eae..e694270 100644
+index ca82eae..05b6a28 100644
 --- a/src/imagination/vulkan/pvr_device.c
 +++ b/src/imagination/vulkan/pvr_device.c
 @@ -182,6 +182,7 @@ void pvr_rstate_entry_remove(struct pvr_device *device,
@@ -14286,6 +14303,23 @@ index ca82eae..e694270 100644
     }
  
     simple_mtx_unlock(&device->rs_mtx);
+@@ -468,8 +469,14 @@ VkResult pvr_MapMemory2(VkDevice _device,
+       vk_debug_ignored_stype(sType);
+    }
+ 
+-   /* Map it all at once */
+-   result = device->ws->ops->buffer_map(mem->bo, addr);
++   /* Map it all at once. The BO can be larger than what the application asked
++    * for. A placed mapping must not cover the difference, as the application
++    * can have something else there.
++    */
++   result = device->ws->ops->buffer_map(mem->bo,
++                                        addr,
++                                        mem->vk.size ? mem->vk.size
++                                                     : mem->bo->size);
+    if (result != VK_SUCCESS)
+       return result;
+ 
 diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
 index cf3dbbf..4128688 100644
 --- a/src/imagination/vulkan/pvr_device.h
@@ -14585,7 +14619,7 @@ index 1b52787..33758be 100644
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
 diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
-index 1f46792..de3201e 100644
+index 1f46792..c12d7d6 100644
 --- a/src/imagination/vulkan/pvr_physical_device.c
 +++ b/src/imagination/vulkan/pvr_physical_device.c
 @@ -34,6 +34,7 @@
@@ -14679,15 +14713,10 @@ index 1f46792..de3201e 100644
        .sampledImageColorSampleCounts = max_sample_bits,
        .sampledImageIntegerSampleCounts = max_sample_bits,
        .sampledImageDepthSampleCounts = max_sample_bits,
-@@ -917,7 +922,19 @@ static bool pvr_physical_device_get_properties(
-       .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4U,
- 
+@@ -919,6 +924,16 @@ static bool pvr_physical_device_get_properties(
        /* VK_EXT_map_memory_placed */
--      .minPlacedMemoryMapAlignment = pdevice->ws->page_size,
-+      /* A placed mapping replaces the whole (rounded up) BO size. */
-+      .minPlacedMemoryMapAlignment =
-+         MAX2(pdevice->ws->page_size, pdevice->ws->bo_page_size),
-+
+       .minPlacedMemoryMapAlignment = pdevice->ws->page_size,
+ 
 +      /* Vulkan 1.4 / VK_EXT_pipeline_robustness */
 +      .defaultRobustnessStorageBuffers =
 +         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED,
@@ -14697,9 +14726,10 @@ index 1f46792..de3201e 100644
 +         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED,
 +      .defaultRobustnessImages =
 +         VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED,
- 
++
        /* VK_EXT_provoking_vertex */
        .provokingVertexModePerPipeline = true,
+       .transformFeedbackPreservesTriangleFanProvokingVertex = false,
 diff --git a/src/imagination/vulkan/pvr_pipeline.h b/src/imagination/vulkan/pvr_pipeline.h
 index 091b936..fe10d27 100644
 --- a/src/imagination/vulkan/pvr_pipeline.h
@@ -15817,7 +15847,7 @@ index 3399fef..ea63e8a 100644
     struct pvr_winsys_vma *pds_vma;
     struct pvr_winsys_vma *usc_vma;
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
-index 15d4299..29930b0 100644
+index 15d4299..b4eab6c 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 @@ -22,6 +22,7 @@
@@ -15877,51 +15907,151 @@ index 15d4299..29930b0 100644
  
     p_atomic_set(&drm_bo->ref_count, 1);
  
-@@ -455,6 +466,52 @@ void pvr_drm_winsys_heap_free(struct pvr_winsys_vma *vma)
+@@ -299,34 +310,56 @@ VkResult pvr_drm_winsys_buffer_get_fd(struct pvr_winsys_bo *bo,
+    return VK_SUCCESS;
+ }
+ 
+-VkResult pvr_drm_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr)
++VkResult pvr_drm_winsys_buffer_map(struct pvr_winsys_bo *bo,
++                                   void *addr,
++                                   uint64_t size)
+ {
+    struct pvr_drm_winsys_bo *drm_bo = to_pvr_drm_winsys_bo(bo);
+    struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(bo->ws);
+    uint64_t offset = 0;
+    void *map = NULL;
+    VkResult result;
++   int fd = -1;
+ 
+    assert(!bo->map);
+ 
+-   result = pvr_drm_get_bo_mmap_offset(drm_ws, drm_bo->handle, &offset);
+-   if (result != VK_SUCCESS)
+-      goto err_out;
++   size = ALIGN_POT(size, bo->ws->page_size);
++   assert(size <= bo->size);
++
++   if (bo->is_imported) {
++      /* The kernel only lets us map BOs through the DRM device if they were
++       * created with DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS, which imported
++       * ones don't have. Map the dma-buf instead.
++       */
++      if (drmPrimeHandleToFD(drm_ws->base.render_fd,
++                             drm_bo->handle,
++                             DRM_CLOEXEC | DRM_RDWR,
++                             &fd)) {
++         return vk_error(NULL, VK_ERROR_MEMORY_MAP_FAILED);
++      }
++   } else {
++      result = pvr_drm_get_bo_mmap_offset(drm_ws, drm_bo->handle, &offset);
++      if (result != VK_SUCCESS)
++         goto err_out;
++   }
+ 
+    result = pvr_mmap(addr,
+-                     bo->size,
++                     size,
+                      PROT_READ | PROT_WRITE,
+                      MAP_SHARED,
+-                     drm_ws->base.render_fd,
++                     bo->is_imported ? fd : drm_ws->base.render_fd,
+                      offset,
+                      &map);
++   if (bo->is_imported)
++      close(fd);
+    if (result != VK_SUCCESS)
+       goto err_out;
+ 
+-   VG(VALGRIND_MALLOCLIKE_BLOCK(map, bo->size, 0, true));
++   VG(VALGRIND_MALLOCLIKE_BLOCK(map, size, 0, true));
+ 
+    pvr_drm_buffer_acquire(drm_bo);
+    bo->map = map;
++   bo->map_size = size;
+ 
+    return VK_SUCCESS;
+ 
+@@ -341,7 +374,7 @@ VkResult pvr_drm_winsys_buffer_unmap(struct pvr_winsys_bo *bo, bool reserve)
+ 
+    assert(bo->map);
+ 
+-   result = pvr_munmap(bo->map, bo->size, reserve);
++   result = pvr_munmap(bo->map, bo->map_size, reserve);
+ 
+    VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
+ 
+@@ -455,6 +488,79 @@ void pvr_drm_winsys_heap_free(struct pvr_winsys_vma *vma)
     vk_free(drm_ws->base.alloc, drm_vma);
  }
  
-+/* Try to map to the large page heap instead of the general heap vma has been
-+ * allocated from. On success, vma is replaced, otherwise it's left untouched.
++/* Try to map to another heap than the one vma has been allocated from. On
++ * success, vma is replaced, otherwise it's left untouched. Returns 0 or an
++ * errno value.
 + */
-+static bool pvr_drm_vma_map_large(struct pvr_drm_winsys *const drm_ws,
-+                                  struct pvr_winsys_vma *vma,
-+                                  struct pvr_drm_winsys_bo *const drm_bo,
-+                                  uint64_t offset,
-+                                  uint64_t size)
++static int pvr_drm_vma_map_to_heap(struct pvr_drm_winsys *const drm_ws,
++                                   struct pvr_winsys_heap *const heap,
++                                   struct pvr_winsys_vma *vma,
++                                   struct pvr_drm_winsys_bo *const drm_bo,
++                                   uint64_t offset,
++                                   uint64_t size)
 +{
-+   struct pvr_winsys_heap *const heap = &drm_ws->general_large_heap.base;
 +   const uint64_t virt_offset = offset & (heap->page_size - 1);
-+   struct pvr_winsys_vma large_vma;
++   struct pvr_winsys_vma new_vma;
 +
 +   if (pvr_winsys_helper_heap_alloc(heap,
 +                                    virt_offset + size,
 +                                    heap->page_size,
-+                                    &large_vma) != VK_SUCCESS) {
-+      return false;
++                                    &new_vma) != VK_SUCCESS) {
++      return ENOMEM;
 +   }
 +
 +   struct drm_pvr_ioctl_vm_map_args args = {
 +      .vm_context_handle = drm_ws->vm_context,
 +      .handle = drm_bo->handle,
-+      .device_addr = large_vma.dev_addr.addr,
++      .device_addr = new_vma.dev_addr.addr,
 +      .offset = offset - virt_offset,
-+      .size = large_vma.size,
++      .size = new_vma.size,
 +   };
 +
 +   if (drmIoctl(drm_ws->base.render_fd, DRM_IOCTL_PVR_VM_MAP, &args)) {
-+      /* The kernel couldn't get large pages for this BO. Don't try again. */
-+      if (errno == EINVAL)
-+         p_atomic_set(&drm_bo->try_large, false);
++      const int err = errno;
 +
-+      pvr_winsys_helper_heap_free(&large_vma);
-+      return false;
++      pvr_winsys_helper_heap_free(&new_vma);
++      return err;
 +   }
 +
 +   pvr_winsys_helper_heap_free(vma);
-+   *vma = large_vma;
++   *vma = new_vma;
 +
-+   return true;
++   return 0;
++}
++
++static VkResult pvr_drm_vma_map(struct pvr_drm_winsys *const drm_ws,
++                                struct pvr_winsys_vma *vma,
++                                struct pvr_drm_winsys_bo *const drm_bo,
++                                uint64_t offset,
++                                uint64_t size)
++{
++   const uint64_t page_size = vma->heap->page_size;
++   const uint64_t virt_offset = offset & (page_size - 1);
++   struct drm_pvr_ioctl_vm_map_args args = {
++      .vm_context_handle = drm_ws->vm_context,
++      .handle = drm_bo->handle,
++      .device_addr = vma->dev_addr.addr,
++      .offset = offset - virt_offset,
++      .size = ALIGN_POT(virt_offset + size, page_size),
++   };
++
++   /* Check if bo and vma can accommodate the given size and offset. */
++   if (ALIGN_POT(offset + size, page_size) > drm_bo->base.size ||
++       args.size > vma->size) {
++      return vk_error(NULL, VK_ERROR_MEMORY_MAP_FAILED);
++   }
++
++   return pvr_ioctl(drm_ws->base.render_fd,
++                    DRM_IOCTL_PVR_VM_MAP,
++                    &args,
++                    VK_ERROR_MEMORY_MAP_FAILED);
 +}
 +
 +/* Note: this can move vma to another heap, so its address must not be used
@@ -15930,43 +16060,92 @@ index 15d4299..29930b0 100644
  VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
                                  struct pvr_winsys_bo *bo,
                                  uint64_t offset,
-@@ -463,6 +520,15 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
+@@ -463,42 +569,58 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
  {
     struct pvr_drm_winsys_bo *const drm_bo = to_pvr_drm_winsys_bo(bo);
     struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(bo->ws);
+-   const uint32_t virt_offset = offset & (vma->heap->page_size - 1);
+-   const uint64_t aligned_virt_size =
+-      ALIGN_POT(virt_offset + size, vma->heap->page_size);
+-   const uint32_t phys_page_offset = offset - virt_offset;
+-
+-   struct drm_pvr_ioctl_vm_map_args args = { .device_addr = vma->dev_addr.addr,
+-                                             .flags = 0U,
+-                                             .handle = drm_bo->handle,
+-                                             .offset = phys_page_offset,
+-                                             .size = aligned_virt_size,
+-                                             .vm_context_handle =
+-                                                drm_ws->vm_context };
+-
+-   VkResult result;
++   const bool can_move = vma->heap == &drm_ws->general_heap.base &&
++                         offset + size <= bo->size;
++   bool mapped = false;
++   uint32_t virt_offset;
+ 
+    /* Address should not be mapped already. */
+    assert(!vma->bo);
+ 
+-   /* Check if bo and vma can accommodate the given size and offset. */
+-   if (ALIGN_POT(offset + size, vma->heap->page_size) > bo->size ||
+-       aligned_virt_size > vma->size) {
+-      return vk_error(NULL, VK_ERROR_MEMORY_MAP_FAILED);
++   if (can_move && p_atomic_read(&drm_bo->try_large)) {
++      const int err = pvr_drm_vma_map_to_heap(drm_ws,
++                                              &drm_ws->general_large_heap.base,
++                                              vma,
++                                              drm_bo,
++                                              offset,
++                                              size);
 +
-+   /* Address should not be mapped already. */
-+   assert(!vma->bo);
++      /* The kernel couldn't get large pages for this BO. Don't try again. */
++      if (err == EINVAL)
++         p_atomic_set(&drm_bo->try_large, false);
 +
-+   const bool large = p_atomic_read(&drm_bo->try_large) &&
-+                      vma->heap == &drm_ws->general_heap.base &&
-+                      offset + size <= bo->size &&
-+                      pvr_drm_vma_map_large(drm_ws, vma, drm_bo, offset, size);
++      mapped = !err;
+    }
+ 
+-   result = pvr_ioctl(drm_ws->base.render_fd,
+-                      DRM_IOCTL_PVR_VM_MAP,
+-                      &args,
+-                      VK_ERROR_MEMORY_MAP_FAILED);
+-   if (result != VK_SUCCESS)
+-      return result;
++   if (!mapped) {
++      VkResult result = pvr_drm_vma_map(drm_ws, vma, drm_bo, offset, size);
 +
-    const uint32_t virt_offset = offset & (vma->heap->page_size - 1);
-    const uint64_t aligned_virt_size =
-       ALIGN_POT(virt_offset + size, vma->heap->page_size);
-@@ -478,8 +544,8 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
++      /* The size and the physical pages of an imported BO may only be suitable
++       * for a heap which uses the page size of the host.
++       */
++      if (result != VK_SUCCESS && can_move && bo->is_imported &&
++          vma->heap->page_size > bo->ws->page_size &&
++          drm_ws->transfer_frag_heap.base.page_size == bo->ws->page_size &&
++          !pvr_drm_vma_map_to_heap(drm_ws,
++                                   &drm_ws->transfer_frag_heap.base,
++                                   vma,
++                                   drm_bo,
++                                   offset,
++                                   size)) {
++         result = VK_SUCCESS;
++      }
++
++      if (result != VK_SUCCESS)
++         return result;
++   }
  
-    VkResult result;
- 
--   /* Address should not be mapped already. */
--   assert(!vma->bo);
-+   if (large)
-+      goto mapped;
- 
-    /* Check if bo and vma can accommodate the given size and offset. */
-    if (ALIGN_POT(offset + size, vma->heap->page_size) > bo->size ||
-@@ -494,6 +560,7 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
-    if (result != VK_SUCCESS)
-       return result;
- 
-+mapped:
     pvr_drm_buffer_acquire(drm_bo);
  
++   virt_offset = offset & (vma->heap->page_size - 1);
++
     vma->bo = &drm_bo->base;
+    vma->bo_offset = offset;
+-   vma->mapped_size = aligned_virt_size;
++   vma->mapped_size = ALIGN_POT(virt_offset + size, vma->heap->page_size);
+ 
+    if (dev_addr_out)
+       *dev_addr_out = PVR_DEV_ADDR_OFFSET(vma->dev_addr, virt_offset);
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
-index b7879b1..e61698e 100644
+index b7879b1..a6b1087 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
 @@ -42,6 +42,9 @@ struct pvr_drm_winsys_bo {
@@ -15979,6 +16158,17 @@ index b7879b1..e61698e 100644
  };
  
  struct pvr_drm_winsys_vma {
+@@ -67,7 +70,9 @@ void pvr_drm_winsys_buffer_destroy(struct pvr_winsys_bo *bo);
+ VkResult pvr_drm_winsys_buffer_get_fd(struct pvr_winsys_bo *bo,
+                                       int *const fd_out);
+ 
+-VkResult pvr_drm_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr);
++VkResult pvr_drm_winsys_buffer_map(struct pvr_winsys_bo *bo,
++                                   void *addr,
++                                   uint64_t size);
+ VkResult pvr_drm_winsys_buffer_unmap(struct pvr_winsys_bo *bo, bool reserve);
+ 
+ VkResult pvr_drm_heap_alloc_carveout(struct pvr_winsys_heap *const heap,
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
 index 57846d1..33d8d11 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
@@ -16013,10 +16203,33 @@ index 57846d1..33d8d11 100644
  
     if (submit_info->has_fragment_job) {
 diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
-index 90b2292..fe53188 100644
+index 90b2292..3a89f7a 100644
 --- a/src/imagination/vulkan/winsys/pvr_winsys.h
 +++ b/src/imagination/vulkan/winsys/pvr_winsys.h
-@@ -457,6 +457,11 @@ struct pvr_winsys {
+@@ -118,6 +118,8 @@ enum pvr_winsys_bo_type {
+ struct pvr_winsys_bo {
+    struct pvr_winsys *ws;
+    void *map;
++   /* Size of the host mapping, which can be smaller than the BO. */
++   uint64_t map_size;
+    uint64_t size;
+ 
+    bool is_imported;
+@@ -376,7 +378,12 @@ struct pvr_winsys_ops {
+ 
+    VkResult (*buffer_get_fd)(struct pvr_winsys_bo *bo, int *const fd_out);
+ 
+-   VkResult (*buffer_map)(struct pvr_winsys_bo *bo, void *addr);
++   /* Maps at least the first size bytes of bo. If addr isn't NULL, this doesn't
++    * replace anything past the host page in which they end.
++    */
++   VkResult (*buffer_map)(struct pvr_winsys_bo *bo,
++                          void *addr,
++                          uint64_t size);
+    VkResult (*buffer_unmap)(struct pvr_winsys_bo *bo, bool reserve);
+ 
+    VkResult (*heap_alloc)(struct pvr_winsys_heap *heap,
+@@ -457,6 +464,11 @@ struct pvr_winsys {
     uint64_t page_size;
     uint32_t log2_page_size;
  
@@ -16028,3 +16241,91 @@ index 90b2292..fe53188 100644
     const struct vk_sync_type *sync_types[3];
     struct vk_sync_type syncobj_type;
     struct vk_sync_timeline_type timeline_syncobj_type;
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys_helper.c b/src/imagination/vulkan/winsys/pvr_winsys_helper.c
+index 8ee9aa2..f839b74 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys_helper.c
++++ b/src/imagination/vulkan/winsys/pvr_winsys_helper.c
+@@ -332,15 +332,15 @@ pvr_winsys_helper_fill_static_memory(struct pvr_winsys *const ws,
+ {
+    VkResult result;
+ 
+-   result = ws->ops->buffer_map(general_vma->bo, NULL);
++   result = ws->ops->buffer_map(general_vma->bo, NULL, general_vma->bo->size);
+    if (result != VK_SUCCESS)
+       goto err_out;
+ 
+-   result = ws->ops->buffer_map(pds_vma->bo, NULL);
++   result = ws->ops->buffer_map(pds_vma->bo, NULL, pds_vma->bo->size);
+    if (result != VK_SUCCESS)
+       goto err_pvr_srv_winsys_buffer_unmap_general;
+ 
+-   result = ws->ops->buffer_map(usc_vma->bo, NULL);
++   result = ws->ops->buffer_map(usc_vma->bo, NULL, usc_vma->bo->size);
+    if (result != VK_SUCCESS)
+       goto err_pvr_srv_winsys_buffer_unmap_pds;
+ 
+diff --git a/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.c b/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.c
+index 5a862bd..a5b1e6b 100644
+--- a/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.c
++++ b/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.c
+@@ -297,7 +297,9 @@ VkResult pvr_srv_winsys_buffer_get_fd(struct pvr_winsys_bo *bo,
+    return VK_SUCCESS;
+ }
+ 
+-VkResult pvr_srv_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr)
++VkResult pvr_srv_winsys_buffer_map(struct pvr_winsys_bo *bo,
++                                   void *addr,
++                                   uint64_t size)
+ {
+    struct pvr_srv_winsys_bo *srv_bo = to_pvr_srv_winsys_bo(bo);
+    struct pvr_winsys *ws = bo->ws;
+@@ -309,9 +311,11 @@ VkResult pvr_srv_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr)
+    /* assert if memory is already mapped */
+    assert(!bo->map);
+ 
+-   /* Map the full PMR to CPU space */
++   size = ALIGN_POT(size, ws->page_size);
++   assert(size <= bo->size);
++
+    result = pvr_mmap(addr,
+-                     bo->size,
++                     size,
+                      prot,
+                      MAP_SHARED,
+                      ws->render_fd,
+@@ -322,7 +326,9 @@ VkResult pvr_srv_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr)
+       return result;
+    }
+ 
+-   VG(VALGRIND_MALLOCLIKE_BLOCK(bo->map, bo->size, 0, true));
++   VG(VALGRIND_MALLOCLIKE_BLOCK(bo->map, size, 0, true));
++
++   bo->map_size = size;
+ 
+    buffer_acquire(srv_bo);
+ 
+@@ -339,8 +345,7 @@ VkResult pvr_srv_winsys_buffer_unmap(struct pvr_winsys_bo *bo, bool reserve)
+ 
+    VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
+ 
+-   /* Unmap the whole PMR from CPU space */
+-   result = pvr_munmap(bo->map, bo->size, reserve);
++   result = pvr_munmap(bo->map, bo->map_size, reserve);
+ 
+    bo->map = NULL;
+ 
+diff --git a/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.h b/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.h
+index 5fd7f3d..dc38c61 100644
+--- a/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.h
++++ b/src/imagination/vulkan/winsys/pvrsrvkm/pvr_srv_bo.h
+@@ -155,7 +155,9 @@ void pvr_srv_winsys_buffer_destroy(struct pvr_winsys_bo *bo);
+ VkResult pvr_srv_winsys_buffer_get_fd(struct pvr_winsys_bo *bo,
+                                       int *const fd_out);
+ 
+-VkResult pvr_srv_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr);
++VkResult pvr_srv_winsys_buffer_map(struct pvr_winsys_bo *bo,
++                                   void *addr,
++                                   uint64_t size);
+ VkResult pvr_srv_winsys_buffer_unmap(struct pvr_winsys_bo *bo, bool reserve);
+ 
+ VkResult pvr_srv_heap_alloc_carveout(struct pvr_winsys_heap *heap,
