@@ -14,7 +14,7 @@
 - Leaks: creating and deleting textures, buffers, programs, queries and contexts 125 to 1500 times leaves no
   GPU memory behind (`tests/sizinti.c`).
 
-- Vulkan CTS 1.4.7.1, the full list (2026-12-25 to 26, on the previous build): 357,659 tests passed, 60 failed,
+- Vulkan CTS 1.4.7.1, the full list (2026-12-25 to 26, on an earlier build): 357,659 tests passed, 60 failed,
   160 failed which are in Mesa's list of expected failures for the similar BXS-4-64, about 2.86 million were
   skipped because the feature isn't supported. The 60 failures:
   - 56 came from one bug of this driver. `VK_EXT_map_memory_placed` mapped more than what was asked for and
@@ -23,10 +23,14 @@
     which is the same with unmodified Mesa, or to a GPU heap with 16 KB pages. Fixed.
   - 1 (`info.device_extension_dependencies`) is caused by the Vulkan loader of the board's Debian (1.4.309). It
     hides `VK_KHR_surface_maintenance1`, which it doesn't know yet.
-- With these fixes, the failing groups and four new samples of 1% passed: 14,474 tests, no failures, no GPU
-  resets. The full list has not been run again.
-- The full run also had 17 GPU resets which didn't make a test fail, in 2 of its 20 parts. They didn't happen
-  again when the same tests were repeated once. The cause isn't known.
+- The 160 expected failures were three bugs which unmodified Mesa has as well. All 160 pass now:
+  - 129 (`api.object_management`) needed `VK_EXT_pipeline_creation_cache_control`, which is supported now.
+  - 28 used a view of only the depth or only the stencil part as an attachment.
+  - 3 resolved into a slice of a 3D image. This wrote past the image and could reset the GPU.
+- The full run also had 17 GPU resets. 16 came from the 3D image bug above. The cause of the last one isn't
+  known.
+- With all fixes, the failing groups and samples of 1% passed. The last two samples on the current build had
+  7,274 tests, no failures and no GPU resets. The full list has not been run again.
 
 **Kernel module**
 - Unloading the module doesn't stop the firmware properly.
@@ -48,6 +52,10 @@
 
 **Slower than it should be**
 - Transparent layers, see the README.
-- A render pass that loads its depth buffer costs about 2.3 ms more at 1080p, for a reason not found yet.
+- Loading a depth buffer is still slower than not loading it, but 24-bit and 32-bit float depth buffers are
+  compressed now. In a test at 1080p, a frame which loads one went from about 5.5 ms to 3.5 ms. Half-Life 2 and
+  vkmark don't change. D16 and D32S8 aren't compressed. Vulkan programs don't get it for D24S8, only OpenGL
+  ones do. `PVR_DEBUG=no_ds_compress` turns it off.
+- Compiled shaders aren't cached, so programs compile them again on every start.
 
 If a program misbehaves, try `PVR_DEBUG=robust` first.

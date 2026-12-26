@@ -4,8 +4,8 @@ Makes the open source Mesa driver (`pvr` Vulkan, OpenGL through `zink`) work and
 Orange Pi 4 Pro, with the board's own 6.6 kernel. No closed driver files are used or included.
 
 **Status: draft, experimental.** Tested on one board. Not a conformant Vulkan driver. The full
-Vulkan CTS list has been run once, with 60 failures out of 358,000 tests. All of them are explained and 59
-are fixed since. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+Vulkan CTS list has been run once, with 60 new failures and 160 that Mesa already expected, out of 358,000
+tests. All of them are explained and all but one are fixed since. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## How fast is it?
 
