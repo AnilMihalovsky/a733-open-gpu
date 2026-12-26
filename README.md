@@ -10,30 +10,29 @@ tests. All of them are explained and all but one are fixed since. See [KNOWN_ISS
 ## How fast is it?
 
 vkmark, 1280x720 headless, both drivers at 1008 MHz on the same board, 3 seconds per scene,
-pooled from three alternating sessions (24 December 2026). Higher is better.
+pooled from three alternating sessions (26 December 2026). Higher is better.
 
 | Scene | Vendor driver | This driver | Difference |
 |---|---:|---:|---:|
-| vertex, device-local=true | 860 | 1094 | +27.3% |
-| vertex, device-local=false | 867 | 1092 | +25.9% |
-| texture, anisotropy=0 | 889 | 1110 | +24.9% |
-| texture, anisotropy=16 | 885 | 1078 | +21.8% |
-| shading, gouraud | 705 | 866 | +22.8% |
-| shading, blinn-phong | 670 | 844 | +26.0% |
-| shading, phong | 573 | 757 | +32.1% |
-| shading, cel | 557 | 698 | +25.4% |
-| effect2d, edge | 558 | 586 | +4.8% |
-| effect2d, blur | 229 | 225 | **-1.7%** |
-| desktop | 654 | 760 | +16.1% |
-| cube | 1160 | 1457 | +25.6% |
-| clear | 1400 | 1818 | +29.9% |
-| **Geometric mean** | | | **+21.2%** |
+| vertex, device-local=true | 841 | 1116 | +32.7% |
+| vertex, device-local=false | 852 | 1116 | +31.1% |
+| texture, anisotropy=0 | 878 | 1146 | +30.4% |
+| texture, anisotropy=16 | 864 | 1112 | +28.8% |
+| shading, gouraud | 694 | 879 | +26.7% |
+| shading, blinn-phong | 656 | 853 | +30.0% |
+| shading, phong | 566 | 770 | +36.0% |
+| shading, cel | 551 | 709 | +28.7% |
+| effect2d, edge | 556 | 592 | +6.5% |
+| effect2d, blur | 230 | 226 | **-1.7%** |
+| desktop | 649 | 816 | +25.7% |
+| cube | 1137 | 1494 | +31.4% |
+| clear | 1392 | 1834 | +31.7% |
+| **Geometric mean** | | | **+25.5%** |
 
-These numbers are from an earlier build (`45a92b9`). The current one has not been compared with the
-vendor driver again.
+The three sessions alone gave +26.4%, +24.8% and +26.0%.
 
 Not everything is faster. Transparent full screen layers cost 3 to 4 times as much as with the
-vendor driver (textured and tinted, 1080p: 2.7 ms against 0.7 ms).
+vendor driver (textured and tinted, 1080p: 2.5 ms against 0.7 ms).
 
 Half-Life 2 (x86, through box64 and gl4es) at 1080p: about 27 FPS in `d1_canals_06`, about 60 FPS in
 `d1_trainstation_02`. There is no vendor driver number for it.

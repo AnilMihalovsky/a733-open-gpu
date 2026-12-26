@@ -412,10 +412,10 @@ index 07636ea..0612632 100644
  #define ROGUE_NUM_PBESTATE_REG_WORDS 3U
  
 diff --git a/src/imagination/pco/pco.c b/src/imagination/pco/pco.c
-index 5751d8f..528ef76 100644
+index 5751d8f..6fd308b 100644
 --- a/src/imagination/pco/pco.c
 +++ b/src/imagination/pco/pco.c
-@@ -384,6 +384,32 @@ struct pvr_stats pco_get_pvr_stats(pco_shader *shader)
+@@ -384,6 +384,56 @@ struct pvr_stats pco_get_pvr_stats(pco_shader *shader)
     };
  }
  
@@ -439,6 +439,30 @@ index 5751d8f..528ef76 100644
 +         count += igrp->hdr.alutype == PCO_ALUTYPE_CONTROL
 +                     ? 1
 +                     : MAX2(igrp->hdr.rpt, 1);
++      }
++   }
++
++   return count;
++}
++
++/**
++ * \brief Counts the memory loads outside of the preamble.
++ *
++ * \param[in] shader PCO shader.
++ * \return The number of loads.
++ */
++unsigned pco_get_load_count(pco_shader *shader)
++{
++   unsigned count = 0;
++
++   pco_foreach_func_in_shader (func, shader) {
++      if (func->type == PCO_FUNC_TYPE_PREAMBLE)
++         continue;
++
++      pco_foreach_igrp_in_func (igrp, func) {
++         pco_foreach_instr_in_igrp (instr, igrp) {
++            count += instr->op == PCO_OP_LD;
++         }
 +      }
 +   }
 +
@@ -543,7 +567,7 @@ index 6860e04..f50382d 100644
           progress = true;
        }
 diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
-index 30c4a80..c02a7a8 100644
+index 30c4a80..ec67477 100644
 --- a/src/imagination/pco/pco_data.h
 +++ b/src/imagination/pco/pco_data.h
 @@ -77,8 +77,8 @@ typedef struct _pco_fs_data {
@@ -650,14 +674,15 @@ index 30c4a80..c02a7a8 100644
     bool null_descriptor;
     bool image_2d_view_of_3d;
     bool sampler_2d_view_of_3d;
-@@ -274,4 +310,5 @@ static_assert(sizeof(pco_precomp_data) == 8, "sizeof(pco_precomp_data) != 8");
+@@ -274,4 +310,6 @@ static_assert(sizeof(pco_precomp_data) == 8, "sizeof(pco_precomp_data) != 8");
  pco_precomp_data pco_get_precomp_data(pco_shader *shader);
  
  struct pvr_stats pco_get_pvr_stats(pco_shader *shader);
 +unsigned pco_get_repeated_group_count(pco_shader *shader);
++unsigned pco_get_load_count(pco_shader *shader);
  #endif /* PCO_DATA_H */
 diff --git a/src/imagination/pco/pco_debug.c b/src/imagination/pco/pco_debug.c
-index 0da0177..61553fd 100644
+index 0da0177..df8dcd5 100644
 --- a/src/imagination/pco/pco_debug.c
 +++ b/src/imagination/pco/pco_debug.c
 @@ -26,6 +26,9 @@ static const struct debug_named_value pco_debug_options[] = {
@@ -764,10 +789,10 @@ index 0da0177..61553fd 100644
 +   { "no_dual_issue",
 +     PCO_DEBUG_NO_DUAL_ISSUE,
 +     "Disable dual-issuing main ALU instructions into p0_p1 igrps." },
-+   { "itrsmp",
-+     PCO_DEBUG_ITRSMP,
-+     "Iterate varyings that are only used as texture coordinates in the "
-+     "sample instruction itself." },
++   { "no_itrsmp",
++     PCO_DEBUG_NO_ITRSMP,
++     "Iterate all varyings with an instruction of their own, even if they're "
++     "only used as texture coordinates." },
 +   { "no_split_unpck",
 +     PCO_DEBUG_NO_SPLIT_UNPCK,
 +     "Unpack all channels with a single op, which can't be dual-issued." },
@@ -2403,7 +2428,7 @@ index b46a2b1..d5ca66f 100644
         * that are a multiple of the icache alignment.
         */
 diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
-index efcdb49..d1d1f96 100644
+index efcdb49..9701647 100644
 --- a/src/imagination/pco/pco_internal.h
 +++ b/src/imagination/pco/pco_internal.h
 @@ -70,7 +70,41 @@ enum pco_debug {
@@ -2442,7 +2467,7 @@ index efcdb49..d1d1f96 100644
 +   PCO_DEBUG_NO_SINK_OLCHK = BITFIELD64_BIT(12),
 +   PCO_DEBUG_NO_FOLD_PCK = BITFIELD64_BIT(13),
 +   PCO_DEBUG_NO_DUAL_ISSUE = BITFIELD64_BIT(14),
-+   PCO_DEBUG_ITRSMP = BITFIELD64_BIT(39),
++   PCO_DEBUG_NO_ITRSMP = BITFIELD64_BIT(39),
 +   PCO_DEBUG_DEMOTE_HELPER = BITFIELD64_BIT(50),
 +   PCO_DEBUG_NO_UBO_PUSH = BITFIELD64_BIT(55),
 +   PCO_DEBUG_NO_SPLIT_UNPCK = BITFIELD64_BIT(56),
@@ -4544,7 +4569,7 @@ index ca868c7..c802507 100644
  O_FNEG = pseudo_op('fneg', OM_ALU, 1, 1)
  O_FABS = pseudo_op('fabs', OM_ALU, 1, 1)
 diff --git a/src/imagination/pco/pco_opt.c b/src/imagination/pco/pco_opt.c
-index b9aedea..af25b20 100644
+index b9aedea..6184d91 100644
 --- a/src/imagination/pco/pco_opt.c
 +++ b/src/imagination/pco/pco_opt.c
 @@ -12,6 +12,7 @@
@@ -4737,7 +4762,7 @@ index b9aedea..af25b20 100644
  
           progress = true;
        }
-@@ -751,70 +797,1851 @@ bool pco_shrink_vecs(pco_shader *shader)
+@@ -751,70 +797,1849 @@ bool pco_shrink_vecs(pco_shader *shader)
     return progress;
  }
  
@@ -5009,8 +5034,6 @@ index b9aedea..af25b20 100644
 + * SMP. The coordinates don't need any temps either. The iterations themselves
 + * are left for DCE. Has to run before iterations are merged with each other.
 + *
-+ * Off by default, enabled with PCO_DEBUG=itrsmp.
-+ *
 + * \param[in,out] shader PCO shader.
 + * \return True if the pass made progress.
 + */
@@ -5018,7 +5041,7 @@ index b9aedea..af25b20 100644
 +{
 +   bool progress = false;
 +
-+   if (!PCO_DEBUG(ITRSMP) || shader->stage != MESA_SHADER_FRAGMENT ||
++   if (PCO_DEBUG(NO_ITRSMP) || shader->stage != MESA_SHADER_FRAGMENT ||
 +       shader->is_internal ||
 +       !PVR_HAS_FEATURE(shader->ctx->dev_info, usc_itrsmp) ||
 +       !PVR_HAS_FEATURE(shader->ctx->dev_info, usc_itrsmp_enhanced)) {
@@ -12470,7 +12493,7 @@ index 74627bb..491e3d5 100644
        if (dep->srcSubpass != VK_SUBPASS_EXTERNAL &&
            dep->dstSubpass != VK_SUBPASS_EXTERNAL &&
 diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
-index 0038c96..b7bb1cd 100644
+index 0038c96..2c21e5c 100644
 --- a/src/imagination/vulkan/pvr_arch_pipeline.c
 +++ b/src/imagination/vulkan/pvr_arch_pipeline.c
 @@ -37,12 +37,14 @@
@@ -13149,11 +13172,11 @@ index 0038c96..b7bb1cd 100644
 -   pco_process_ir(pco_ctx, cs);
 -   pco_encode_ir(pco_ctx, cs);
 +   pvr_compute_state_save(compute_pipeline, &cs);
-+
-+   if (use_cache) {
-+      struct blob blob;
  
 -   pvr_compute_state_save(compute_pipeline, cs);
++   if (use_cache) {
++      struct blob blob;
++
 +      blob_init(&blob);
 +      pvr_compiled_shader_write(&cs, MESA_SHADER_COMPUTE, &blob);
 +      pvr_shader_cache_store(cache, key, cache_obj, &blob);
@@ -13609,7 +13632,7 @@ index 0038c96..b7bb1cd 100644
        nir_shaders[MESA_SHADER_FRAGMENT] = fs_pass;
     }
  
-@@ -2704,35 +3380,177 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2704,35 +3380,192 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                    &mrt_setup);
     }
  
@@ -13787,6 +13810,21 @@ index 0038c96..b7bb1cd 100644
 +                                                     &build_fs_passthrough);
 +      if (result != VK_SUCCESS)
 +         goto err_free_build_context;
++   }
++
++   if (PVR_IS_DEBUG_SET(STATS)) {
++      const struct pvr_stats stats = pco_get_pvr_stats(vs->pco);
++
++      fprintf(stderr,
++              "pvr vs: groups %u cycles %u loads %u preamble %u shareds %u "
++              "temps %u loops %u\n",
++              stats.rogue.inst_group_count,
++              pco_get_repeated_group_count(vs->pco),
++              pco_get_load_count(vs->pco),
++              gfx_pipeline->vs_data.common.preamble.count,
++              gfx_pipeline->vs_data.common.shareds,
++              stats.rogue.temp_count,
++              stats.rogue.loop_count);
     }
  
 -   pvr_vertex_state_save(gfx_pipeline, *vs);
@@ -13800,7 +13838,7 @@ index 0038c96..b7bb1cd 100644
        gfx_pipeline->vs_stats = vk_zalloc2(&device->vk.alloc,
                                            allocator,
                                            sizeof(stats),
-@@ -2760,8 +3578,8 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2760,8 +3593,8 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                            &vtx_dma_count);
  
     result = pvr_gpu_upload_usc(device,
@@ -13811,7 +13849,7 @@ index 0038c96..b7bb1cd 100644
                                 cache_line_size,
                                 &vertex_state->shader_bo);
     if (result != VK_SUCCESS)
-@@ -2771,14 +3589,33 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2771,14 +3604,33 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     if (result != VK_SUCCESS)
        goto err_free_vertex_bo;
  
@@ -13848,7 +13886,7 @@ index 0038c96..b7bb1cd 100644
           gfx_pipeline->fs_stats = vk_zalloc2(&device->vk.alloc,
                                               allocator,
                                               sizeof(stats),
-@@ -2799,25 +3636,41 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2799,25 +3651,41 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
              nir_shader_as_str(nir_shaders[MESA_SHADER_FRAGMENT], NULL);
        }
  
@@ -13895,7 +13933,7 @@ index 0038c96..b7bb1cd 100644
        &vertex_state->pds_attrib_programs);
     if (result != VK_SUCCESS)
        goto err_free_fragment_bo;
-@@ -2829,6 +3682,8 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2829,6 +3697,8 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     /* assert(pvr_pds_descriptor_program_variables.temp_buff_total_size == 0); */
     /* TODO: Implement spilling with the above. */
  
@@ -13904,7 +13942,7 @@ index 0038c96..b7bb1cd 100644
     ralloc_free(shader_mem_ctx);
  
     return VK_SUCCESS;
-@@ -2840,9 +3695,9 @@ err_free_pipeline_xfb_state:
+@@ -2840,9 +3710,9 @@ err_free_pipeline_xfb_state:
  err_free_vertex_bo:
     pvr_bo_suballoc_free(vertex_state->shader_bo);
  err_free_build_context:
@@ -13916,7 +13954,7 @@ index 0038c96..b7bb1cd 100644
     return result;
  }
  
-@@ -3077,15 +3932,28 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
+@@ -3077,15 +3947,28 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
     VkResult result = VK_SUCCESS;
  
     for (uint32_t i = 0; i < createInfoCount; i++) {
