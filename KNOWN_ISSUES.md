@@ -29,8 +29,10 @@
   - 3 resolved into a slice of a 3D image. This wrote past the image and could reset the GPU.
 - The full run also had 17 GPU resets. 16 came from the 3D image bug above. The cause of the last one isn't
   known.
-- With all fixes, the failing groups and samples of 1% passed. The last two samples on the current build had
-  7,274 tests, no failures and no GPU resets. The full list has not been run again.
+- Compiled shaders are cached on disk. This was checked with 7,439 passing CTS tests, by compiling the cached
+  shaders again and comparing them (`PVR_DEBUG=verify_cache`): no differences.
+- With all fixes, the failing groups and samples of 1% passed. The last two samples, before the shader cache
+  was added, had 7,274 tests, no failures and no GPU resets. The full list has not been run again.
 
 **Kernel module**
 - Unloading the module doesn't stop the firmware properly.
@@ -56,6 +58,5 @@
   compressed now. In a test at 1080p, a frame which loads one went from about 5.5 ms to 3.5 ms. Half-Life 2 and
   vkmark don't change. D16 and D32S8 aren't compressed. Vulkan programs don't get it for D24S8, only OpenGL
   ones do. `PVR_DEBUG=no_ds_compress` turns it off.
-- Compiled shaders aren't cached, so programs compile them again on every start.
 
 If a program misbehaves, try `PVR_DEBUG=robust` first.
