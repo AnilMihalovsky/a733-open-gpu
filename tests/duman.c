@@ -30,6 +30,9 @@ static const struct { const char *ad, *fs; int harman, don; } V[] = {
    { "ERKEN + discard", "#version 310 es\nlayout(early_fragment_tests) in;\n" EB "o=texture(t,u)*r;if(o.a<=f.w)discard;}", 1, 0 },
    { "ERKEN + sis + discard", "#version 310 es\nlayout(early_fragment_tests) in;\n" EB "o=texture(t,u)*r;if(o.a<=f.w)discard;o.rgb=mix(o.rgb,f.rgb,clamp(w,0.,1.));}", 1, 0 },
    { "ERKEN duz, discard, harmansiz", "#version 310 es\nlayout(early_fragment_tests) in;\n" EB "if(w<-9.)discard;o=r;}", 0, 0 },
+   { "degisken renk, harmanli", FB "o=vec4(u,u.yx);}", 1, 0 },
+   { "degisken renk, toplama", FB "o=vec4(u,u.yx);}", 2, 0 },
+   { "doku*degisken, harmanli", FB "o=texture(t,u)*vec4(u,u.yx);}", 1, 0 },
    { "+ sis, dondurulmus dortgen", FB "o=texture(t,u)*r;o.rgb=mix(o.rgb,f.rgb,clamp(w,0.,1.));}", 1, 1 },
 };
 int main(int ac, char **av) {

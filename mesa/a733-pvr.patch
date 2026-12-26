@@ -412,10 +412,10 @@ index 07636ea..0612632 100644
  #define ROGUE_NUM_PBESTATE_REG_WORDS 3U
  
 diff --git a/src/imagination/pco/pco.c b/src/imagination/pco/pco.c
-index 5751d8f..6f0b21e 100644
+index 5751d8f..528ef76 100644
 --- a/src/imagination/pco/pco.c
 +++ b/src/imagination/pco/pco.c
-@@ -384,6 +384,28 @@ struct pvr_stats pco_get_pvr_stats(pco_shader *shader)
+@@ -384,6 +384,32 @@ struct pvr_stats pco_get_pvr_stats(pco_shader *shader)
     };
  }
  
@@ -431,6 +431,10 @@ index 5751d8f..6f0b21e 100644
 +   unsigned count = 0;
 +
 +   pco_foreach_func_in_shader (func, shader) {
++      /* Only runs once per draw. */
++      if (func->type == PCO_FUNC_TYPE_PREAMBLE)
++         continue;
++
 +      pco_foreach_igrp_in_func (igrp, func) {
 +         count += igrp->hdr.alutype == PCO_ALUTYPE_CONTROL
 +                     ? 1
@@ -3243,7 +3247,7 @@ index cca59f8..74cb49e 100644
     hdr=(I_IGRP_HDR_CONTROL, [
        ('olchk', False),
 diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
-index da87014..0012256 100644
+index da87014..32d5415 100644
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
 @@ -16,7 +16,9 @@
@@ -3527,10 +3531,42 @@ index da87014..0012256 100644
     if (pco_should_print_nir(nir)) {
        puts("after pco_lower_nir:");
        nir_print_shader(nir, stdout);
-@@ -1200,6 +1337,97 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
+@@ -1200,6 +1337,129 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
     return progress;
  }
  
++/* Packing to unorm clamps by itself. */
++static bool
++strip_pack_fsat(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *cb_data)
++{
++   if (intr->intrinsic != nir_intrinsic_pack_pco ||
++       !util_format_is_unorm(nir_intrinsic_format(intr))) {
++      return false;
++   }
++
++   nir_scalar comps[NIR_MAX_VEC_COMPONENTS];
++   unsigned num_comps = intr->src[0].ssa->num_components;
++   bool progress = false;
++
++   for (unsigned c = 0; c < num_comps; ++c) {
++      comps[c] = nir_scalar_resolved(intr->src[0].ssa, c);
++
++      if (nir_scalar_is_alu(comps[c]) &&
++          nir_scalar_alu_op(comps[c]) == nir_op_fsat) {
++         comps[c] = nir_scalar_chase_alu_src(comps[c], 0);
++         progress = true;
++      }
++   }
++
++   if (!progress)
++      return false;
++
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_src_rewrite(&intr->src[0], nir_vec_scalars(b, comps, num_comps));
++
++   return true;
++}
++
 +static bool
 +fold_const_pack_pco(nir_builder *b,
 +                    nir_intrinsic_instr *intr,
@@ -3625,15 +3661,21 @@ index da87014..0012256 100644
  static bool
  remat_load_const(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
  {
-@@ -1250,6 +1478,7 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1250,6 +1510,13 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, nir_opt_algebraic_late);
        NIR_PASS(_, nir, pco_nir_lower_algebraic_late);
        NIR_PASS(_, nir, nir_opt_constant_folding);
++      NIR_PASS(_,
++               nir,
++               nir_shader_intrinsics_pass,
++               strip_pack_fsat,
++               nir_metadata_control_flow,
++               NULL);
 +      NIR_PASS(_, nir, pco_nir_fold_const_pack_pco);
        NIR_PASS(_, nir, nir_lower_load_const_to_scalar);
        NIR_PASS(_, nir, nir_lower_all_phis_to_scalar);
        NIR_PASS(_, nir, nir_opt_copy_prop);
-@@ -1261,6 +1490,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1261,6 +1528,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, false);
  
@@ -3643,10 +3685,10 @@ index da87014..0012256 100644
  
     /* Temporary: lower phi undefs to zero because at this stage we don't want to
 diff --git a/src/imagination/pco/pco_nir_algebraic.py b/src/imagination/pco/pco_nir_algebraic.py
-index 60e0694..936b33a 100644
+index 60e0694..fb6b9e5 100644
 --- a/src/imagination/pco/pco_nir_algebraic.py
 +++ b/src/imagination/pco/pco_nir_algebraic.py
-@@ -59,6 +59,19 @@ lower_b2b = [
+@@ -59,6 +59,30 @@ lower_b2b = [
  
  lower_algebraic.extend(lower_b2b)
  
@@ -3661,6 +3703,17 @@ index 60e0694..936b33a 100644
 +lower_algebraic.extend([
 +   (('fmul@32(nsz,nnan,ninf,is_not_only_used_by_fadd)', ('b2f', 'a@1'), b),
 +    ('bcsel', a, ('fcanonicalize', b), 0.0), '!PCO_DEBUG(NO_FUSE_CMP)'),
++])
++
++# Blending and mix(): s * t + d * (1 - t). This is still exactly s or d if t is
++# 1 or 0.
++lower_algebraic.extend([
++   (('fadd@32(nsz,nnan,ninf)', ('fmul(is_used_once)', 's', 't'), ('fmul(is_used_once)', 'd', ('fadd', 1.0, ('fneg', 't')))),
++    ('ffma_weak', 's', 't', ('ffma_weak', ('fneg', 'd'), 't', 'd'))),
++   (('ffma_weak@32(nsz,nnan,ninf)', 's', 't', ('fmul(is_used_once)', 'd', ('fadd', 1.0, ('fneg', 't')))),
++    ('ffma_weak', 's', 't', ('ffma_weak', ('fneg', 'd'), 't', 'd'))),
++   (('ffma_weak@32(nsz,nnan,ninf)', 'd', ('fadd', 1.0, ('fneg', 't')), ('fmul(is_used_once)', 's', 't')),
++    ('ffma_weak', 's', 't', ('ffma_weak', ('fneg', 'd'), 't', 'd'))),
 +])
 +
  lower_scmp = [
@@ -4491,7 +4544,7 @@ index ca868c7..c802507 100644
  O_FNEG = pseudo_op('fneg', OM_ALU, 1, 1)
  O_FABS = pseudo_op('fabs', OM_ALU, 1, 1)
 diff --git a/src/imagination/pco/pco_opt.c b/src/imagination/pco/pco_opt.c
-index b9aedea..39397d8 100644
+index b9aedea..af25b20 100644
 --- a/src/imagination/pco/pco_opt.c
 +++ b/src/imagination/pco/pco_opt.c
 @@ -12,6 +12,7 @@
@@ -4684,7 +4737,7 @@ index b9aedea..39397d8 100644
  
           progress = true;
        }
-@@ -751,70 +797,1848 @@ bool pco_shrink_vecs(pco_shader *shader)
+@@ -751,70 +797,1851 @@ bool pco_shrink_vecs(pco_shader *shader)
     return progress;
  }
  
@@ -5064,6 +5117,7 @@ index b9aedea..39397d8 100644
 +{
 +   if (a->op != b->op ||
 +       pco_instr_get_itr_mode(a) != pco_instr_get_itr_mode(b) ||
++       pco_instr_get_sat(a) != pco_instr_get_sat(b) ||
 +       pco_instr_get_exec_cnd(a) != pco_instr_get_exec_cnd(b)) {
 +      return false;
 +   }
@@ -5184,7 +5238,8 @@ index b9aedea..39397d8 100644
 +                   first->src[2],
 +                   pco_ref_val16(chans),
 +                   .exec_cnd = pco_instr_get_exec_cnd(first),
-+                   .itr_mode = pco_instr_get_itr_mode(first));
++                   .itr_mode = pco_instr_get_itr_mode(first),
++                   .sat = pco_instr_get_sat(first));
 +      } else {
 +         pco_ditr(&b,
 +                  merged,
@@ -5192,7 +5247,8 @@ index b9aedea..39397d8 100644
 +                  coeffs,
 +                  pco_ref_val16(chans),
 +                  .exec_cnd = pco_instr_get_exec_cnd(first),
-+                  .itr_mode = pco_instr_get_itr_mode(first));
++                  .itr_mode = pco_instr_get_itr_mode(first),
++                  .sat = pco_instr_get_sat(first));
 +      }
 +
 +      for (unsigned g = 0; g < group_size; ++g) {
@@ -7916,7 +7972,7 @@ index 2577096..0ef16fd 100644
     }
  
 diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
-index 4199c8a..d160faf 100644
+index 4199c8a..dc8a32c 100644
 --- a/src/imagination/pco/pco_trans_nir.c
 +++ b/src/imagination/pco/pco_trans_nir.c
 @@ -37,6 +37,8 @@ typedef struct _trans_ctx {
@@ -7942,7 +7998,75 @@ index 4199c8a..d160faf 100644
           return pco_csel(&tctx->b,
                           dest,
                           fs_is_single_sampled(tctx),
-@@ -2517,6 +2526,68 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
+@@ -577,6 +586,7 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+    bool usc_itrsmp_enhanced =
+       PVR_HAS_FEATURE(tctx->pco_ctx->dev_info, usc_itrsmp_enhanced);
+ 
++   pco_instr *instr;
+    switch (interp_mode) {
+    case INTERP_MODE_SMOOTH: {
+       assert(fs_data->uses.w);
+@@ -588,14 +598,15 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+                                           PCO_REG_CLASS_COEFF,
+                                           ROGUE_USC_COEFFICIENT_SET_SIZE);
+ 
+-      return build_itr(&tctx->b,
+-                       dest,
+-                       PCO_DRC_0,
+-                       coeffs,
+-                       wcoeffs,
+-                       chans,
+-                       itr_mode,
+-                       usc_itrsmp_enhanced);
++      instr = build_itr(&tctx->b,
++                        dest,
++                        PCO_DRC_0,
++                        coeffs,
++                        wcoeffs,
++                        chans,
++                        itr_mode,
++                        usc_itrsmp_enhanced);
++      break;
+    }
+ 
+    case INTERP_MODE_FLAT: {
+@@ -608,19 +619,27 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+    }
+ 
+    case INTERP_MODE_NOPERSPECTIVE:
+-      return build_itr(&tctx->b,
+-                       dest,
+-                       PCO_DRC_0,
+-                       coeffs,
+-                       pco_ref_null(),
+-                       chans,
+-                       itr_mode,
+-                       usc_itrsmp_enhanced);
++      instr = build_itr(&tctx->b,
++                        dest,
++                        PCO_DRC_0,
++                        coeffs,
++                        pco_ref_null(),
++                        chans,
++                        itr_mode,
++                        usc_itrsmp_enhanced);
++      break;
+ 
+    default:
+       /* Should have been previously lowered. */
+       UNREACHABLE("");
+    }
++
++   if (nir_def_all_uses_are_fsat(&intr->def)) {
++      pco_instr_set_sat(instr, true);
++      BITSET_SET(tctx->ssa_saturated, intr->def.index);
++   }
++
++   return instr;
+ }
+ 
+ static pco_instr *
+@@ -2517,6 +2536,68 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
        all_dwords_zero = _all_dwords_zero;
     }
  
@@ -8011,7 +8135,7 @@ index 4199c8a..d160faf 100644
     return pco_mov(&tctx->b, dest, all_dwords_zero);
  }
  
-@@ -2685,6 +2756,17 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -2685,6 +2766,17 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        break;
     }
  
@@ -8029,7 +8153,7 @@ index 4199c8a..d160faf 100644
     case nir_intrinsic_load_push_constant:
        instr =
           trans_load_common_store(tctx,
-@@ -3113,6 +3195,47 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -3113,6 +3205,47 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        enum pco_pck_fmt pck_fmt = pco_pck_format_from_pipe_format(fmt);
        unsigned chans = pco_ref_get_chans(dest);
        bool scale = util_format_is_unorm(fmt) || util_format_is_snorm(fmt);
@@ -8077,7 +8201,7 @@ index 4199c8a..d160faf 100644
        instr = pco_unpck(&tctx->b,
                          dest,
                          pco_ref_elem(src[0], 0),
-@@ -3367,6 +3490,8 @@ static inline enum pco_tst_type_main to_tst_type_main(nir_op op, pco_ref src)
+@@ -3367,6 +3500,8 @@ static inline enum pco_tst_type_main to_tst_type_main(nir_op op, pco_ref src)
  
     case nir_op_fmin:
     case nir_op_fmax:
@@ -8086,7 +8210,7 @@ index 4199c8a..d160faf 100644
        return PCO_TST_TYPE_MAIN_F32;
  
     case nir_op_icsel_eqz:
-@@ -3571,11 +3696,13 @@ static inline bool is_min(nir_op op)
+@@ -3571,11 +3706,13 @@ static inline bool is_min(nir_op op)
  {
     switch (op) {
     case nir_op_fmin:
@@ -8100,7 +8224,7 @@ index 4199c8a..d160faf 100644
     case nir_op_imax:
     case nir_op_umax:
        return false;
-@@ -3767,6 +3894,93 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
+@@ -3767,6 +3904,93 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
                            .roundzero = roundzero);
  }
  
@@ -8194,7 +8318,7 @@ index 4199c8a..d160faf 100644
  /**
   * \brief Translates a NIR alu instruction into PCO.
   *
-@@ -3778,6 +3992,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -3778,6 +4002,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
  {
     const nir_op_info *info = &nir_op_infos[alu->op];
     unsigned num_srcs = info->num_inputs;
@@ -8202,7 +8326,7 @@ index 4199c8a..d160faf 100644
  
     pco_ref dest = pco_ref_nir_def_t(&alu->def, tctx);
  
-@@ -3804,19 +4019,43 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -3804,19 +4029,43 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_fadd:
@@ -8250,7 +8374,7 @@ index 4199c8a..d160faf 100644
        break;
  
     case nir_op_frcp:
-@@ -3840,7 +4079,10 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -3840,7 +4089,10 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_fsat:
@@ -8262,7 +8386,7 @@ index 4199c8a..d160faf 100644
        break;
  
     case nir_op_fsin:
-@@ -4107,6 +4349,8 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -4107,6 +4359,8 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
  
     case nir_op_fmin:
     case nir_op_fmax:
@@ -8271,7 +8395,7 @@ index 4199c8a..d160faf 100644
  
     case nir_op_imin:
     case nir_op_imax:
-@@ -4142,12 +4386,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -4142,12 +4396,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_unpack_snorm_4x8:
@@ -8285,7 +8409,7 @@ index 4199c8a..d160faf 100644
        break;
  
     case nir_op_pack_unorm_4x8:
-@@ -4160,12 +4399,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -4160,12 +4409,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_unpack_unorm_4x8:
@@ -8299,7 +8423,7 @@ index 4199c8a..d160faf 100644
        break;
  
     case nir_op_pack_snorm_2x16:
-@@ -4507,7 +4741,9 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
+@@ -4507,7 +4751,9 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
     nir_gather_types(impl, tctx->float_types, tctx->int_types);
  
     tctx->flag = PCO_CF_NODE_FLAG_BODY;
