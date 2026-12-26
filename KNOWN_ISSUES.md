@@ -31,6 +31,8 @@
   known.
 - Compiled shaders are cached on disk. This was checked with 7,439 passing CTS tests, by compiling the cached
   shaders again and comparing them (`PVR_DEBUG=verify_cache`): no differences.
+- `min()`, `max()` and `clamp()` with NaN are tested by `tests/nan_sinav.c`. The CTS doesn't notice if the driver
+  gets this wrong.
 - With all fixes, the failing groups and samples of 1% passed. The last two samples, before the shader cache
   was added, had 7,274 tests, no failures and no GPU resets. The full list has not been run again.
 

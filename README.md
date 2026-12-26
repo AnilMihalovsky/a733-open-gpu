@@ -35,7 +35,7 @@ vendor driver again.
 Not everything is faster. Transparent full screen layers cost 3 to 4 times as much as with the
 vendor driver (textured and tinted, 1080p: 2.8 ms against 0.7 ms).
 
-Half-Life 2 (x86, through box64 and gl4es) at 1080p: 24 to 26 FPS in `d1_canals_06`, 50 to 54 FPS in
+Half-Life 2 (x86, through box64 and gl4es) at 1080p: 27 to 28 FPS in `d1_canals_06`, 60 to 62 FPS in
 `d1_trainstation_02`. There is no vendor driver number for it.
 
 ## What is here
