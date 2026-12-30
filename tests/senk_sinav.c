@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /*
  * senk_sinav.c - PowerVR (pvr) submit'ler arasi GPU senkronizasyon sinavi
  *

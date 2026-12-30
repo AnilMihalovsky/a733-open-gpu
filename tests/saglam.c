@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* saglam.c: GL sinir disi okuma/yazma. ./saglam 1 = saglam (robust) baglam: UBO/SSBO araliginin disindan okunan 0 ya da aralik icinden bir deger olmali (Vulkan izin verir), 0xEEEEEEEE sizmamali, disina yazilan kaybolmali. ./saglam 0 = siradan baglam, yalniz sinir ici denetlenir. ./saglam 2 = siradan baglam ama denetim beklenir (PVR_DEBUG=robust ile). Not: pvr+zink saglam baglam veremiyor (robustImageAccess yok). */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>

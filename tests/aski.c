@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* aski.c: askiya alinip baska komut tamponunda surdurulen cizim (VK_RENDERING_SUSPENDING/RESUMING). Ayni cizim listesi once tek cizim gecisinde, sonra rastgele parcalarda (kimi ikincil tamponla);
  * ucuncu kip (SORGU=0 kapatir): ayni tamponda askiya al, surdur, sonra iki ayri havuzdan sorguyla bol.
  * dorduncu kip: iki tampon, iki yarim da sorguyla bolunur. besinci kip: askisiz tek cizim, cizimlerin hepsi iki havuzdan sorguyla bolunen ikincil tamponlarda (biri tek kullanimlik, biri SIMULTANEOUS_USE). KLASIK: ayni tamponda dinamik cizimden sonra klasik cizim gecisi (yalniz renk), dinamiksiz hali ile ayni olmali.

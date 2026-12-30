@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* ucus.c: AYNI hedefe (1, 2, 3 hedef) arka arkaya beklemeden 48 gonderi; her kare baska geometri, sonra kendi yerine kopya. Tek tek beklenerek alinan resimle bayt bayt ayni olmali. Calisma verisi (HWRT) yalniz 2 takim: cekirdek sirayi korumazsa bozulur. ./ucus [en boy] */
 #include <stdint.h>
 #include <stdio.h>

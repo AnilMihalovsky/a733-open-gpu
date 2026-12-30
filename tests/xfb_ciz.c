@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 // xfb_ciz.c: ayni karede once normal cizim, sonra glDrawTransformFeedback (vkCmdDrawIndirectByteCountEXT). Surucu orada cizimi boler; onceki cizimler ve temizleme durmali.
 // gcc -O2 xfb_ciz.c -o xfb_ciz -lEGL -lGL ; ./xfb_ciz
 #define GL_GLEXT_PROTOTYPES

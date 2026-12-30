@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* itme_sinav.c: parca programinin UBO okumalari PDS ile yazmaca tasiniyor (pco_nir_push_ubos). Her durumda beklenen renk islemcide hesaplanir.
  * gcc -O2 itme_sinav.c -o itme_sinav -lEGL -lGLESv2 ; ./itme_sinav [tur] [robust]: kisa tampon satirlari yalniz robust iken hata sayilir */
 #include <EGL/egl.h>

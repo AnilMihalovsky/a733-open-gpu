@@ -93,5 +93,6 @@ don't send Mesa bug reports for it. People whose work this builds on: [CREDITS.m
 
 ## Licence
 
-Each file keeps its own licence. Mesa: MIT. Kernel module: GPL-2.0 or MIT, with GPL-2.0 parts from the
-Linux DRM code, so the module as a whole is GPL-2.0.
+The changes to Mesa and the tests: MPL-2.0. Mesa itself: MIT. Kernel module: GPL-2.0. Use it for anything,
+write and make videos about it; if you distribute it, keep the notices and publish your changes to these
+files. Details, and what applies to older versions: [LICENSE.md](LICENSE.md).

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* katman.c: katmanli cizim sinavi. Her katmanin rengini basar.
  * derle: gcc -O2 -o katman katman.c -lvulkan ; kullanim: katman [katman] [taban] [adet] [en] [boy] */
 #include <vulkan/vulkan.h>

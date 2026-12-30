@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* tasma_renk.c: parametre bellegi tasinca (ara cizim) resim korunuyor mu? 512x512; temizleme rengi, erken cizim, harmanlama, cok ucgen, gec cizim. ./tasma_renk [ucgen(bin)] [kip: 1 onceki resmi yukle, 2 derinlik, 4 MSAA, 8 iki renk hedefi, 16 temizleme yerine gecersiz kil + tam ekran cizim, 32 tasmaya kadar hic dokunulmamis karoya gec cizim] */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>

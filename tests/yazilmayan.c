@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* yazilmayan.c: N renk resmi temizlenir, tam ekran ucgen yalniz W maskesindekilere yazar. Yazilmayan resim temizleme renginde kalmali.
  * derle: gcc -O2 -o yazilmayan yazilmayan.c -lvulkan ; kullanim: yazilmayan <N> <W maske> [harman maskesi] [bicim 0=rgba8 1=r32ui 2=rgba16f 3=r8ui] [yazma maskesi] (glslc gerekir). IKI=<maske>: once o maskeyle yazan (100+i yerine 60+i) bir cizim daha */
 #include <vulkan/vulkan.h>

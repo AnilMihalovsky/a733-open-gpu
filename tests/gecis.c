@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* gecis.c: 1080p'de bir gecisin (render pass) temizleyerek ya da eski icerigi yukleyerek baslamasinin bedeli (ms).
  * gcc -O2 gecis.c -o gecis -lEGL -lGLESv2 ; ./gecis [kare] */
 #include <EGL/egl.h>

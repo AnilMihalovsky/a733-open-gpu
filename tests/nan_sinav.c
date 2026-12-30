@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* nan_sinav.c: min/max/clamp bir kaynak NaN iken digerini vermeli; sonuc islemcide hesaplanan beklenenle kiyaslanir.
  * gcc -O2 nan_sinav.c -o nan_sinav -lEGL -lGLESv2 -lm */
 #include <EGL/egl.h>

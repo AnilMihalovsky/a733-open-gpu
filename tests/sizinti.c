@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* sizinti.c: her nesne turunu cok kez yaratir, cizimde kullanir, siler. Dongu basina kalan: islem bellegi (anonim) ve surucunun cekirdekte acik biraktigi nesneler
  * (ioctl sayilarak: BO adet/KB, baglam, free list, hwrt, vm). Isinmadan sonra iki esit parca olculur; ikisi de artiyorsa sizinti.
  * gcc -O2 -rdynamic sizinti.c -o sizinti -lEGL -lGLESv2 -ldl -I<uapi> ; ./sizinti [dongu] [tur] */

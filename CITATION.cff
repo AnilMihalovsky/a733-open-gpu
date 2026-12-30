@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use or show this driver, please link to this repository."
+title: "Open GPU driver for the Allwinner A733 (PowerVR BXM-4-64)"
+type: software
+authors:
+  - name: "Anıl Mihalovsky"
+repository-code: "https://github.com/AnilMihalovsky/a733-open-gpu"
+date-released: "2026-12-25"

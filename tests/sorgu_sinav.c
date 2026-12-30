@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 // Gorunurluk sorgusu sinavi: hangi durumda "hazir" isareti yaziliyor? (host okumasi, kopya golgelendiricisi yok)
 // glslangValidator -V -S vert ... --vn vs_spv -o sv.h ; gcc -O1 sorgu_sinav.c -o sorgu_sinav -lvulkan
 #include <vulkan/vulkan.h>

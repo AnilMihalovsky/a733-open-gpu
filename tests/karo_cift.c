@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 /* karo_cift.c: karo esleme sinavi. A) resmi yukle (LOAD) + tek/cift karolara seyrek kare ciz: bos karolar bozuluyor mu? B) cok sabitli parca shader'i, tam ekran: sonuc dogru mu? Her piksel denetlenir. */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>

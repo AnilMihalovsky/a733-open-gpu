@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2026 Anıl Mihalovsky */
 // goruntu.c: iki Mesa yiginini TAM KARE karsilastirmak icin. Her sahneyi 320x240 FBO'ya cizer,
 // tum kareyi okur, FNV-1a ozetini yazar; GORUNTU_DIR verilirse sahne.ppm dosyalarini da kaydeder.
 // gcc -O2 goruntu.c -o goruntu -lEGL -lGLESv2 -lm
