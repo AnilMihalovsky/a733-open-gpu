@@ -65,6 +65,8 @@ Not all of this is the driver:
   priority.
 - The last column is `tests/oyun_cekirdek.c`. It gives the two busy threads of the game a fast CPU core each. Without
   it, they often end up on the same one.
+- Since 31 December it also puts zink's recording thread next to the thread that feeds it. Side by side, that took
+  `d1_trainstation_02` from 82 to 87 FPS. `d1_canals_06` stayed the same, there the GPU is the limit.
 
 The FPS are without copying the picture to the screen. At 1080p, `d1_canals_06` has about 30 FPS.
 

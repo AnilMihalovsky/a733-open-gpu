@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (c) 2026 Anıl Mihalovsky */
 /* Puts the two busy threads of a Source engine game on a fast core each and the others on the slow cores.
+ * The thread that records the GL work for zink (gdrv0) shares the core of the thread that feeds it.
  * ./oyun_cekirdek hl2_linux ; made for the A733 (cores 6 and 7 are Cortex-A76). */
-/* oyun_cekirdek <surec adi> [saniye]: Source oyununun ana is parcacigini 6., MatQueue0'i 7. cekirdege (A76), gerisini 0-5'e (A55) koyar.
+/* oyun_cekirdek <surec adi> [saniye]: Source oyununun ana is parcacigini 6., MatQueue0'i 7. cekirdege (A76), zink'in cizim parcacigini ("...:gdrv0") 7'ye, gerisini 0-5'e (A55) koyar.
  * Ikisi ayni cekirdege dusunce HL2 34 -> 48 FPS kaybettiriyordu (31 Aralik 2026). Yeni parcaciklar anadan miras aldigi icin 2 sn'de bir bakar;
  * surec bitince cikar. gcc -O2 oyun_cekirdek.c -o oyun_cekirdek */
 #define _GNU_SOURCE
@@ -35,7 +36,9 @@ int main(int argc, char **argv)
       snprintf(y, 96, "/proc/%d/task", p); DIR *d = opendir(y); struct dirent *e; int cizim = 0; if (!d) return 0;
       while ((e = readdir(d))) { int t = atoi(e->d_name); snprintf(y, 96, "/proc/%d/task/%d/comm", p, t); if (t && oku(y, b, 64) && !strcmp(b, "MatQueue0")) cizim = t; }
       rewinddir(d); /* cizim parcacigi yokken (acilis) dokunma: yukleme butun buyuk cekirdekleri kullansin */
-      while (cizim && (e = readdir(d))) { int t = atoi(e->d_name); if (t) koy(t, t == p ? 6 : t == cizim ? 7 : 0, t == p ? 6 : t == cizim ? 7 : 5); }
+      while (cizim && (e = readdir(d))) { int t = atoi(e->d_name); if (!t) continue;
+         snprintf(y, 96, "/proc/%d/task/%d/comm", p, t); const char *k = oku(y, b, 64) ? strrchr(b, ':') : 0;
+         int c = t == p ? 6 : t == cizim || (k && !strcmp(k, ":gdrv0")) ? 7 : -1; koy(t, c < 0 ? 0 : c, c < 0 ? 5 : c); }
       closedir(d); sleep(2);
    }
 }
