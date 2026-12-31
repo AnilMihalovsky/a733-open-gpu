@@ -7,6 +7,19 @@
 - The module built from this repository has not been loaded. Its code and data are byte-identical to the
   module that was tested, only the translated messages differ.
 
+**Tested on 2026-12-30 to 31, with the current build**
+- Vulkan CTS 1.4.7.1, the full list again: 358,078 tests passed (4 with a warning, 305 are expected to fail in Mesa's list
+  for the BXS-4-64), 1 failed, 1 failed at first and passed when repeated, 2,857,044 were skipped because the
+  feature isn't supported.
+  - The failure is `info.device_extension_dependencies` again, caused by the Vulkan loader (see below). It passes
+    with `VK_LOADER_DISABLE_INST_EXT_FILTER=1`.
+  - The one that passed when repeated is a `robustness2` test with a null descriptor. Alone it passed 5 of 5 times.
+- The run had 3 GPU reset messages in 2 places. The cause isn't known. The fault addresses all end in `e60`, so
+  it may be one bug.
+- An attempt the day before stopped because a test process hung in the kernel (`drm_sched_entity_kill`). It can't
+  be killed, only a reboot removes it. The GPU kept working for the other programs. The cause isn't known.
+- One hour of Half-Life 2 and one hour of the tests in a loop: no errors, 252 clean results.
+
 **Tested on 2026-12-25**
 - Endurance: 35 minutes of Half-Life 2, then 75 minutes of the tests in a loop. No GPU or kernel errors, no
   wrong results. This ran on the build before the last Mesa commit (a leak fix), which passed the same
@@ -34,7 +47,8 @@
 - `min()`, `max()` and `clamp()` with NaN are tested by `tests/nan_sinav.c`. The CTS doesn't notice if the driver
   gets this wrong.
 - With all fixes, the failing groups and samples of 1% passed. The last two samples, before the shader cache
-  was added, had 7,274 tests, no failures and no GPU resets. The full list has not been run again.
+  was added, had 7,274 tests, no failures and no GPU resets. The full list was run again
+  on 2026-12-30, see above.
 
 **Kernel module**
 - Unloading the module doesn't stop the firmware properly.
