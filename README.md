@@ -4,7 +4,7 @@ Makes the open source Mesa driver (`pvr` Vulkan, OpenGL through `zink`) work and
 Orange Pi 4 Pro, with the board's own 6.6 kernel. No closed driver files are used or included.
 
 **Status: draft, experimental.** Tested on one board. Not a conformant Vulkan driver. The full
-Vulkan CTS list was run on the current build: 358,078 tests passed and 1 failed, because of the board's Vulkan
+Vulkan CTS list was run on the version of 26 December: 358,078 tests passed and 1 failed, because of the board's Vulkan
 loader. GPU resets are rare but still happen (3 in that run). See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## How fast is it?
@@ -31,11 +31,42 @@ pooled from three alternating sessions (26 December 2026). Higher is better.
 
 The three sessions alone gave +26.4%, +24.8% and +26.0%.
 
-Not everything is faster. Transparent full screen layers cost 3 to 4 times as much as with the
-vendor driver (textured and tinted, 1080p: 2.5 ms against 0.7 ms).
+vkmark was run again on 31 December with the current version: no change.
 
-Half-Life 2 (x86, through box64 and gl4es) at 1080p: about 27 FPS in `d1_canals_06`, about 60 FPS in
-`d1_trainstation_02`. There is no vendor driver number for it.
+### Our own tests: work that games do and vkmark doesn't
+
+**We wrote these tests ourselves.** vkmark has no scene for this kind of work, so changes that make a real game
+faster don't show up in the table above. The tests time what cost the most in Half-Life 2. The skinned vertices come from
+an optimisation which made the game faster, the transparent layers show where this driver is still behind. They are not
+part of the average. The source is in `tests/`, so you can run them on your board.
+
+Lower is better.
+
+| Test | In a game | Vendor driver | This driver, before | This driver, now |
+|---|---|---:|---:|---:|
+| Skinned vertices (`kemik.c`) | Characters, each vertex follows 3 bones | not measured yet | 61.6 ns/vertex | **31.7 ns/vertex** |
+| Transparent layer, textured and tinted, 1080p (`duman.c`) | Smoke, glass | **0.73 ms** | 2.5 ms | 2.5 ms |
+
+"Before" is the version published here on 26 December. The vendor driver is still 3 to 4 times as fast with
+transparent layers.
+
+### Half-Life 2
+
+The x86 game, through box64 and gl4es, at 720p. There is no vendor driver number for it. FPS, higher is better.
+
+| Map | Before | Now | Now, with `oyun_cekirdek` |
+|---|---:|---:|---:|
+| `d1_canals_06` | 28 | 33 | 45 |
+| `d1_trainstation_02` | 57 | 65 | 83 |
+
+Not all of this is the driver:
+- The new driver alone gave +6% in `d1_canals_06` and nothing in `d1_trainstation_02`.
+- The rest of the step to "Now" is a background task of our board that took CPU time from the game. It got a lower
+  priority.
+- The last column is `tests/oyun_cekirdek.c`. It gives the two busy threads of the game a fast CPU core each. Without
+  it, they often end up on the same one.
+
+The FPS are without copying the picture to the screen. At 1080p, `d1_canals_06` has about 30 FPS.
 
 ## What is here
 

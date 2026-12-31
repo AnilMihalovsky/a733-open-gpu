@@ -1,13 +1,29 @@
 # Known issues
 
 **Not tested**
-- The OpenGL conformance tests (dEQP, piglit) have never been run. For the Vulkan CTS, see below.
+- Piglit has never been run.
+- The full Vulkan CTS hasn't been run with the current version yet, only parts of it. See below.
 - Memory imported from a camera or a video decoder. The CTS only covers imports from a DMA heap.
 - Only one board (Orange Pi 4 Pro, 6 GB, kernel 6.6.98-vendor-sun60iw2) was used.
 - The module built from this repository has not been loaded. Its code and data are byte-identical to the
   module that was tested, only the translated messages differ.
 
-**Tested on 2026-12-30 to 31, with the current build**
+**Tested on 2026-12-31, with the current version**
+- OpenGL ES tests (dEQP), for the first time: two samples of 1/12 of the lists for ES 2, 3 and 3.1.
+  In the first one 84 tests failed. The bugs were fixed and the failing groups pass now. The second one, with the fixes:
+  7,077 passed, 20 with a warning, 807 not supported, none failed, no GPU resets.
+- They found these bugs, all fixed now:
+  - Loading the contents of a slice of a 3D image read beyond the image. This returned zeros or reset the GPU.
+    Unmodified Mesa has this bug as well.
+  - If two programs used transform feedback at the same time, one could get the counters of the other. Unmodified Mesa has the
+    same code.
+  - `fract()` returned -0.0 for whole numbers.
+  - Some scaled and mirrored copies into compressed images picked the wrong one of two neighbouring texels.
+- `texelFetch()` used the filter of the texture, so it could mix neighbouring texels. Unmodified Mesa does this too. Fixed.
+- New: ASTC textures. DXT textures are stored as ASTC, which takes a quarter of the memory. The hardware has no DXT. The colours can
+  differ a little, and more if the alpha varies a lot within a few texels; `MESA_NO_S3TC_TRANSCODE=1` turns it off.
+
+**Tested on 2026-12-30 to 31, with the version of 26 December**
 - Vulkan CTS 1.4.7.1, the full list again: 358,078 tests passed (4 with a warning, 305 are expected to fail in Mesa's list
   for the BXS-4-64), 1 failed, 1 failed at first and passed when repeated, 2,857,044 were skipped because the
   feature isn't supported.
@@ -17,7 +33,9 @@
 - The run had 3 GPU reset messages in 2 places. The cause isn't known. The fault addresses all end in `e60`, so
   it may be one bug.
 - An attempt the day before stopped because a test process hung in the kernel (`drm_sched_entity_kill`). It can't
-  be killed, only a reboot removes it. The GPU kept working for the other programs. The cause isn't known.
+  be killed, only a reboot removes it. The GPU kept working for the other programs. The cause is known now: a job
+  can wait for a job of its own queue. If a timeout is reported at that moment, it waits forever. A fix for the module exists
+  but hasn't been tested yet, so it isn't included.
 - One hour of Half-Life 2 and one hour of the tests in a loop: no errors, 252 clean results.
 
 **Tested on 2026-12-25**

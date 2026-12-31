@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (c) 2026 Anıl Mihalovsky */
+/* Transparent full screen layers at 1080p, as games use for smoke and glass. Prints ms per layer. Written by us,
+ * see "Our own tests" in the README. */
 /* duman.c: ust uste binen saydam katmanin bedeli (Half-Life 2 dumani). 1920x1080, RGBA8 + D24S8. Katman basina ms = (ust-alt)/fark. GLES3, iki surucude de calisir.
  * gcc -O2 duman.c -o duman -lEGL -lGLESv2 ; ./duman [tekrar] [bicim: 0 rgba8 1 r32f 2 r8 3 rg8 4 rgba16f 5 rgb10a2 6 rg32f 7 rgba32f 8 565] [ilk] [son deneme] */
 #include <EGL/egl.h>

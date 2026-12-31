@@ -222,7 +222,7 @@ index 9ee68fe..2e4c34b 100644
     /* update the render-passes HUD query */
     ctx->hud.render_passes++;
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index 4d981d3..3f28bbf 100644
+index 4d981d3..965fd2b 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -1193,7 +1193,7 @@ zink_init_screen_caps(struct zink_screen *screen)
@@ -234,7 +234,26 @@ index 4d981d3..3f28bbf 100644
        assert(screen->info.feats.features.geometryShader == VK_FALSE);
        assert(screen->info.feats.features.tessellationShader == VK_FALSE);
        caps->max_varyings = 16;
-@@ -3171,6 +3171,11 @@ init_driver_workarounds(struct zink_screen *screen)
+@@ -1527,6 +1527,18 @@ zink_is_format_supported(struct pipe_screen *pscreen,
+          return false;
+    }
+ 
++   /* The format features don't tell that a compressed format can't be used for
++    * 3D images, e.g. ASTC without VK_EXT_texture_compression_astc_3d.
++    */
++   if (target == PIPE_TEXTURE_3D && util_format_is_compressed(format)) {
++      VkImageFormatProperties image_props;
++      if (VKSCR(GetPhysicalDeviceImageFormatProperties)(screen->pdev, vkformat, VK_IMAGE_TYPE_3D,
++                                                        VK_IMAGE_TILING_OPTIMAL,
++                                                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++                                                        0, &image_props) != VK_SUCCESS)
++         return false;
++   }
++
+    const struct zink_format_props *props = zink_get_format_props(screen, format);
+ 
+    if (target == PIPE_BUFFER) {
+@@ -3171,6 +3183,11 @@ init_driver_workarounds(struct zink_screen *screen)
        /* CWE usage needs EDS1 */
        screen->info.have_EXT_color_write_enable = false;
     }
@@ -3272,7 +3291,7 @@ index cca59f8..74cb49e 100644
     hdr=(I_IGRP_HDR_CONTROL, [
        ('olchk', False),
 diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
-index da87014..32d5415 100644
+index da87014..c2d7c7d 100644
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
 @@ -16,7 +16,9 @@
@@ -3339,7 +3358,28 @@ index da87014..32d5415 100644
     data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
     data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
  
-@@ -562,8 +581,10 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
+@@ -488,11 +507,18 @@ static bool should_vectorize_mem_cb(unsigned align_mul,
+    if (bit_size > 32 || hole_size > 0)
+       return false;
+ 
+-   if (!nir_num_components_valid(num_components))
++   const pco_common_data *common = data;
++
++   /* Loads of e.g. the 12 components of a bone matrix become a vec16. Its unused
++    * components aren't fetched, but robustness would check their bounds.
++    */
++   if (!nir_num_components_valid(num_components) &&
++       (low->intrinsic != nir_intrinsic_load_ubo || common->robust_ubos ||
++        num_components < 8 || bit_size != 32)) {
+       return false;
++   }
+ 
+    if (low->intrinsic == nir_intrinsic_load_ubo) {
+-      const pco_common_data *common = data;
+       unsigned desc_set;
+       unsigned binding;
+ 
+@@ -562,8 +588,10 @@ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool alge
           .cb_data = &data->common,
        };
  
@@ -3352,7 +3392,7 @@ index da87014..32d5415 100644
  
        NIR_PASS(progress, nir, nir_opt_load_store_vectorize, &vectorize_opts);
  
-@@ -827,6 +848,79 @@ void pco_link_nir(pco_ctx *ctx,
+@@ -827,6 +855,79 @@ void pco_link_nir(pco_ctx *ctx,
     }
  }
  
@@ -3432,7 +3472,7 @@ index da87014..32d5415 100644
  /**
   * \brief Performs reverse linking optimizations on consecutive NIR shader
   * stages.
-@@ -837,6 +931,9 @@ void pco_link_nir(pco_ctx *ctx,
+@@ -837,6 +938,9 @@ void pco_link_nir(pco_ctx *ctx,
   */
  void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
  {
@@ -3442,7 +3482,7 @@ index da87014..32d5415 100644
     /* Propagate back/adjust the interpolation qualifiers. */
     nir_foreach_shader_in_variable (in_var, consumer) {
        if (in_var->data.location == VARYING_SLOT_POS ||
-@@ -846,6 +943,9 @@ void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
+@@ -846,6 +950,9 @@ void pco_rev_link_nir(pco_ctx *ctx, nir_shader *producer, nir_shader *consumer)
           in_var->data.interpolation = INTERP_MODE_SMOOTH;
        }
  
@@ -3452,7 +3492,7 @@ index da87014..32d5415 100644
        nir_foreach_shader_out_variable (out_var, producer) {
           if (!varyings_match(out_var, in_var))
              continue;
-@@ -875,9 +975,12 @@ static bool robustness_filter(const nir_intrinsic_instr *intr, const void *data)
+@@ -875,9 +982,12 @@ static bool robustness_filter(const nir_intrinsic_instr *intr, const void *data)
     case nir_intrinsic_store_ssbo:
     case nir_intrinsic_ssbo_atomic:
     case nir_intrinsic_ssbo_atomic_swap:
@@ -3466,7 +3506,7 @@ index da87014..32d5415 100644
        nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
        nir_intrinsic_instr *load_vk_desc = nir_scalar_as_intrinsic(scalar);
        assert(load_vk_desc->intrinsic == nir_intrinsic_load_vulkan_descriptor);
-@@ -1005,7 +1108,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1005,7 +1115,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
              NULL,
              NULL);
  
@@ -3475,7 +3515,14 @@ index da87014..32d5415 100644
        NIR_PASS(_,
                 nir,
                 nir_lower_robust_access,
-@@ -1025,7 +1128,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1022,10 +1132,15 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    }
+ 
+    if (data->common.null_descriptor) {
++      /* Loads from the same UBO are found by their sources. */
++      NIR_PASS(_, nir, nir_opt_constant_folding);
++      NIR_PASS(_, nir, nir_opt_cse);
++
        NIR_PASS(_,
                 nir,
                 pco_nir_lower_null_descriptors,
@@ -3485,7 +3532,7 @@ index da87014..32d5415 100644
     }
  
     NIR_PASS(_, nir, pco_nir_lower_vk, data);
-@@ -1075,7 +1179,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1075,7 +1190,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
     NIR_PASS(_, nir, pco_nir_lower_tex, data, ctx);
  
     if (nir->info.stage == MESA_SHADER_FRAGMENT) {
@@ -3497,7 +3544,7 @@ index da87014..32d5415 100644
           NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
  
        NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
-@@ -1087,7 +1194,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1087,7 +1205,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, nir_opt_peephole_select, &peep_opts);
        NIR_PASS(_, nir, pco_nir_lower_interpolation, &data->fs);
        if (!internal)
@@ -3509,7 +3556,7 @@ index da87014..32d5415 100644
        NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
        NIR_PASS(_, nir, nir_lower_is_helper_invocation);
        NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
-@@ -1109,9 +1219,22 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1109,9 +1230,22 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, pco_nir_lower_vs_intrinsics);
     }
  
@@ -3535,7 +3582,7 @@ index da87014..32d5415 100644
  
        NIR_PASS(_, nir, pco_nir_opt_preamble, data);
        NIR_PASS(_, nir, pco_nir_lower_preamble_to_scalar);
-@@ -1178,6 +1301,20 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1178,6 +1312,20 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, true);
  
@@ -3556,7 +3603,7 @@ index da87014..32d5415 100644
     if (pco_should_print_nir(nir)) {
        puts("after pco_lower_nir:");
        nir_print_shader(nir, stdout);
-@@ -1200,6 +1337,129 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
+@@ -1200,6 +1348,129 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
     return progress;
  }
  
@@ -3686,7 +3733,7 @@ index da87014..32d5415 100644
  static bool
  remat_load_const(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
  {
-@@ -1250,6 +1510,13 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1250,6 +1521,13 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, nir_opt_algebraic_late);
        NIR_PASS(_, nir, pco_nir_lower_algebraic_late);
        NIR_PASS(_, nir, nir_opt_constant_folding);
@@ -3700,7 +3747,7 @@ index da87014..32d5415 100644
        NIR_PASS(_, nir, nir_lower_load_const_to_scalar);
        NIR_PASS(_, nir, nir_lower_all_phis_to_scalar);
        NIR_PASS(_, nir, nir_opt_copy_prop);
-@@ -1261,6 +1528,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1261,6 +1539,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, false);
  
@@ -3888,10 +3935,70 @@ index 25f7a5c..858dafe 100644
   * \brief Pass that lowers ALU instructions based on special conditions.
   *
 diff --git a/src/imagination/pco/pco_nir_lower_null_descriptors.c b/src/imagination/pco/pco_nir_lower_null_descriptors.c
-index 0b0a3d1..2db6e89 100644
+index 0b0a3d1..ec7cca6 100644
 --- a/src/imagination/pco/pco_nir_lower_null_descriptors.c
 +++ b/src/imagination/pco/pco_nir_lower_null_descriptors.c
-@@ -74,6 +74,21 @@ static nir_def *get_is_null(nir_builder *b,
+@@ -10,6 +10,44 @@
+ #include "compiler/nir/nir_builder.h"
+ #include "pco_internal.h"
+ 
++static nir_intrinsic_instr *get_vulkan_descriptor(nir_scalar scalar)
++{
++   if (!nir_scalar_is_intrinsic(scalar))
++      return NULL;
++
++   nir_intrinsic_instr *desc = nir_scalar_as_intrinsic(scalar);
++   return desc->intrinsic == nir_intrinsic_load_vulkan_descriptor ? desc : NULL;
++}
++
++/* Loads with a constant offset are left for the preamble. Their offset still is
++ * relative to that of the descriptor, which will be zero.
++ */
++static nir_intrinsic_instr *as_indirect_ubo_load(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_intrinsic)
++      return NULL;
++
++   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++   if (intr->intrinsic != nir_intrinsic_load_ubo)
++      return NULL;
++
++   nir_scalar offset = nir_scalar_resolved(intr->src[1].ssa, 0);
++   if (nir_scalar_is_const(offset) || get_vulkan_descriptor(offset))
++      return NULL;
++
++   if (nir_scalar_is_alu(offset) && nir_scalar_alu_op(offset) == nir_op_iadd) {
++      nir_scalar a = nir_scalar_chase_alu_src(offset, 0);
++      nir_scalar b = nir_scalar_chase_alu_src(offset, 1);
++
++      if ((nir_scalar_is_const(a) && get_vulkan_descriptor(b)) ||
++          (nir_scalar_is_const(b) && get_vulkan_descriptor(a))) {
++         return NULL;
++      }
++   }
++
++   return intr;
++}
++
+ static nir_def *get_is_null(nir_builder *b,
+                             nir_instr *instr,
+                             nir_def **def,
+@@ -34,8 +72,13 @@ static nir_def *get_is_null(nir_builder *b,
+          is_deref = true;
+          break;
+ 
+-      case nir_intrinsic_get_ubo_size:
+       case nir_intrinsic_load_ubo:
++         /* These have been lowered already. */
++         if (as_indirect_ubo_load(instr))
++            return NULL;
++
++         FALLTHROUGH;
++      case nir_intrinsic_get_ubo_size:
+          if (!(options & pco_nir_lower_null_descriptor_ubo))
+             return NULL;
+ 
+@@ -74,6 +117,21 @@ static nir_def *get_is_null(nir_builder *b,
        if (!deref_def)
           return NULL;
  
@@ -3913,6 +4020,208 @@ index 0b0a3d1..2db6e89 100644
        *def = &tex->def;
        return nir_is_null_descriptor(b, deref_def);
     }
+@@ -120,12 +178,197 @@ static bool lower(nir_builder *b, nir_instr *instr, void *data)
+    return true;
+ }
+ 
++/* Loads share a check if they have no more components than this, as all of them
++ * need registers at the same time.
++ */
++#define MAX_UBO_LOAD_GROUP_COMPONENTS 48u
++
++static nir_intrinsic_instr *get_ubo_resource_index(nir_intrinsic_instr *load)
++{
++   nir_intrinsic_instr *desc =
++      get_vulkan_descriptor(nir_scalar_resolved(load->src[0].ssa, 0));
++   nir_intrinsic_instr *index = desc ? nir_src_as_intrinsic(desc->src[0]) : NULL;
++
++   return index && index->intrinsic == nir_intrinsic_vulkan_resource_index
++             ? index
++             : NULL;
++}
++
++static bool is_same_ubo(nir_intrinsic_instr *a, nir_intrinsic_instr *b)
++{
++   if (nir_srcs_equal(a->src[0], b->src[0]))
++      return true;
++
++   a = get_ubo_resource_index(a);
++   b = get_ubo_resource_index(b);
++
++   return a && b && nir_intrinsic_desc_set(a) == nir_intrinsic_desc_set(b) &&
++          nir_intrinsic_binding(a) == nir_intrinsic_binding(b) &&
++          nir_srcs_equal(a->src[0], b->src[0]);
++}
++
++/* Instructions that already are in front of the group have pass_flags set. */
++static bool can_move_src_to_group(nir_src *src, void *data)
++{
++   const nir_instr *first = data;
++   nir_instr *instr = nir_def_instr(src->ssa);
++
++   if (instr->block != first->block || instr->index < first->index ||
++       instr->pass_flags) {
++      return true;
++   }
++
++   if (instr->type == nir_instr_type_intrinsic) {
++      if (as_indirect_ubo_load(instr) ||
++          !nir_intrinsic_can_reorder(nir_instr_as_intrinsic(instr))) {
++         return false;
++      }
++   } else if (instr->type != nir_instr_type_alu &&
++              instr->type != nir_instr_type_load_const) {
++      return false;
++   }
++
++   return nir_foreach_src(instr, can_move_src_to_group, data);
++}
++
++static bool move_src_to_group(nir_src *src, void *data)
++{
++   nir_instr *first = data;
++   nir_instr *instr = nir_def_instr(src->ssa);
++
++   if (instr->block != first->block || instr->index < first->index ||
++       instr->pass_flags) {
++      return true;
++   }
++
++   nir_foreach_src(instr, move_src_to_group, data);
++   nir_instr_move(nir_before_instr(first), instr);
++   instr->pass_flags = 1;
++
++   return true;
++}
++
++/* Finds the loads from the same UBO as the first one, moves what their offsets
++ * need in front of it and places all of them behind a single check.
++ */
++static void
++lower_ubo_load_group(nir_function_impl *impl, nir_intrinsic_instr *first)
++{
++   nir_intrinsic_instr *loads[MAX_UBO_LOAD_GROUP_COMPONENTS];
++   nir_def *zeroes[MAX_UBO_LOAD_GROUP_COMPONENTS];
++   unsigned num_loads = 0;
++   unsigned num_components = 0;
++
++   nir_block *block = first->instr.block;
++   nir_index_instrs(impl);
++   nir_foreach_instr (instr, block) {
++      instr->pass_flags = 0;
++   }
++
++   nir_foreach_instr_safe (instr, block) {
++      nir_intrinsic_instr *load = as_indirect_ubo_load(instr);
++
++      if (!load || instr->index < first->instr.index ||
++          !is_same_ubo(load, first) ||
++          num_components + load->def.num_components >
++             MAX_UBO_LOAD_GROUP_COMPONENTS ||
++          !can_move_src_to_group(&load->src[1], &first->instr)) {
++         continue;
++      }
++
++      move_src_to_group(&load->src[1], &first->instr);
++      nir_src_rewrite(&load->src[0], first->src[0].ssa);
++      num_components += load->def.num_components;
++      loads[num_loads++] = load;
++   }
++   assert(num_loads && loads[0] == first);
++
++   nir_builder b = nir_builder_at(nir_before_instr(&first->instr));
++   nir_def *is_null = nir_is_null_descriptor(&b, first->src[0].ssa);
++
++   nir_if *nif = nir_push_if(&b, nir_inot(&b, is_null));
++   for (unsigned l = 0; l < num_loads; ++l) {
++      nir_instr_remove(&loads[l]->instr);
++      nir_builder_instr_insert(&b, &loads[l]->instr);
++   }
++
++   nir_push_else(&b, nif);
++   for (unsigned l = 0; l < num_loads; ++l) {
++      nir_def *def = &loads[l]->def;
++      zeroes[l] = nir_imm_zero(&b, def->num_components, def->bit_size);
++   }
++   nir_pop_if(&b, nif);
++
++   for (unsigned l = 0; l < num_loads; ++l) {
++      nir_def *def = &loads[l]->def;
++      nir_def *phi = nir_if_phi(&b, def, zeroes[l]);
++
++      /* See above. */
++      nir_def_rewrite_uses(def, phi);
++
++      nir_phi_src *phi_src =
++         nir_phi_get_src_from_block(nir_instr_as_phi(nir_def_instr(phi)),
++                                    loads[l]->instr.block);
++      nir_src_rewrite(&phi_src->src, def);
++   }
++}
++
++static bool lower_indirect_ubo_loads(nir_shader *shader)
++{
++   bool progress = false;
++
++   nir_foreach_function_impl (impl, shader) {
++      struct set *done = _mesa_pointer_set_create(NULL);
++      bool impl_progress;
++
++      /* The control flow changes with each group, so start over. */
++      do {
++         impl_progress = false;
++
++         nir_foreach_block (block, impl) {
++            nir_foreach_instr (instr, block) {
++               nir_intrinsic_instr *load = as_indirect_ubo_load(instr);
++               if (!load || _mesa_set_search(done, instr))
++                  continue;
++
++               lower_ubo_load_group(impl, load);
++
++               nir_foreach_instr (group_instr, load->instr.block) {
++                  if (as_indirect_ubo_load(group_instr))
++                     _mesa_set_add(done, group_instr);
++               }
++
++               impl_progress = true;
++               break;
++            }
++
++            if (impl_progress)
++               break;
++         }
++
++         progress |= impl_progress;
++      } while (impl_progress);
++
++      _mesa_set_destroy(done, NULL);
++      nir_progress(progress, impl, nir_metadata_none);
++   }
++
++   return progress;
++}
++
+ bool pco_nir_lower_null_descriptors(
+    nir_shader *shader,
+    pco_nir_lower_null_descriptor_options options)
+ {
+-   return nir_shader_instructions_pass(shader,
+-                                       lower,
+-                                       nir_metadata_none,
+-                                       &options);
++   bool progress = false;
++
++   if (options & pco_nir_lower_null_descriptor_ubo)
++      progress |= lower_indirect_ubo_loads(shader);
++
++   progress |= nir_shader_instructions_pass(shader,
++                                            lower,
++                                            nir_metadata_none,
++                                            &options);
++
++   return progress;
+ }
 diff --git a/src/imagination/pco/pco_nir_preamble.c b/src/imagination/pco/pco_nir_preamble.c
 index cf0d8db..2f715a5 100644
 --- a/src/imagination/pco/pco_nir_preamble.c
@@ -4517,6 +4826,61 @@ index ec2964b..25e538a 100644
        progress |= nir_shader_intrinsics_pass(shader,
                                               lower_alpha_to_one,
                                               nir_metadata_control_flow,
+diff --git a/src/imagination/pco/pco_nir_vk.c b/src/imagination/pco/pco_nir_vk.c
+index bb071fb..4e5fa42 100644
+--- a/src/imagination/pco/pco_nir_vk.c
++++ b/src/imagination/pco/pco_nir_vk.c
+@@ -83,17 +83,6 @@ static nir_def *array_elem_from_deref(nir_builder *b, nir_deref_instr *deref)
+    return array_elem;
+ }
+ 
+-static inline bool is_comb_img_smp(unsigned desc_set,
+-                                   unsigned binding,
+-                                   const pco_common_data *common)
+-{
+-   const pco_descriptor_set_data *desc_set_data = &common->desc_sets[desc_set];
+-   assert(desc_set_data->bindings && binding < desc_set_data->binding_count);
+-
+-   const pco_binding_data *binding_data = &desc_set_data->bindings[binding];
+-   return binding_data->is_img_smp;
+-}
+-
+ static bool lower_tex_deref_to_binding(nir_builder *b,
+                                        nir_tex_instr *tex,
+                                        unsigned deref_index,
+@@ -131,26 +120,13 @@ static bool lower_tex_deref_to_binding(nir_builder *b,
+ static bool
+ add_txf_sampler(nir_builder *b, nir_tex_instr *tex, pco_common_data *common)
+ {
+-   int deref_index = nir_tex_instr_src_index(tex, nir_tex_src_backend1);
+-   assert(deref_index >= 0);
+-   nir_tex_src *deref_src = &tex->src[deref_index];
+-
+-   unsigned desc_set;
+-   unsigned binding;
+-   pco_unpack_desc(tex->texture_index, &desc_set, &binding);
+-   nir_def *elem = deref_src->src.ssa;
+-
+-   /* If it's not a combined image/sampler, use the point sampler. */
+-   if (!is_comb_img_smp(desc_set, binding, common)) {
+-      desc_set = PCO_POINT_SAMPLER;
+-      binding = PCO_POINT_SAMPLER;
+-      elem = nir_imm_int(b, 0);
+-
+-      common->uses.point_sampler = true;
+-   }
++   /* The sampler of a combined image/sampler might filter, and the coordinates
++    * aren't in the middle of the texel.
++    */
++   common->uses.point_sampler = true;
+ 
+-   tex->sampler_index = pco_pack_desc(desc_set, binding);
+-   nir_tex_instr_add_src(tex, nir_tex_src_backend2, elem);
++   tex->sampler_index = pco_pack_desc(PCO_POINT_SAMPLER, PCO_POINT_SAMPLER);
++   nir_tex_instr_add_src(tex, nir_tex_src_backend2, nir_imm_int(b, 0));
+    return true;
+ }
+ 
 diff --git a/src/imagination/pco/pco_ops.py b/src/imagination/pco/pco_ops.py
 index ca868c7..c802507 100644
 --- a/src/imagination/pco/pco_ops.py
@@ -7995,19 +8359,26 @@ index 2577096..0ef16fd 100644
     }
  
 diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
-index 4199c8a..dc8a32c 100644
+index 4199c8a..3b6e36f 100644
 --- a/src/imagination/pco/pco_trans_nir.c
 +++ b/src/imagination/pco/pco_trans_nir.c
-@@ -37,6 +37,8 @@ typedef struct _trans_ctx {
+@@ -37,6 +37,15 @@ typedef struct _trans_ctx {
  
     BITSET_WORD *float_types; /** NIR SSA float vars. */
     BITSET_WORD *int_types; /** NIR SSA int vars. */
 +
 +   BITSET_WORD *ssa_saturated; /** NIR SSA that has a fsat folded */
++
++   /** Start of the buffer that was last loaded from in the current block. */
++   struct {
++      bool valid;
++      unsigned sh_index;
++      pco_ref addr_comps[2];
++   } buffer_base;
  } trans_ctx;
  
  /* Forward declarations. */
-@@ -538,6 +540,13 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+@@ -538,6 +547,13 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
           pco_ref xy_p[] = { pco_ref_hwreg(PCO_SR_X_P, PCO_REG_CLASS_SPEC),
                              pco_ref_hwreg(PCO_SR_Y_P, PCO_REG_CLASS_SPEC) };
  
@@ -8021,7 +8392,7 @@ index 4199c8a..dc8a32c 100644
           return pco_csel(&tctx->b,
                           dest,
                           fs_is_single_sampled(tctx),
-@@ -577,6 +586,7 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+@@ -577,6 +593,7 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
     bool usc_itrsmp_enhanced =
        PVR_HAS_FEATURE(tctx->pco_ctx->dev_info, usc_itrsmp_enhanced);
  
@@ -8029,7 +8400,7 @@ index 4199c8a..dc8a32c 100644
     switch (interp_mode) {
     case INTERP_MODE_SMOOTH: {
        assert(fs_data->uses.w);
-@@ -588,14 +598,15 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+@@ -588,14 +605,15 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
                                            PCO_REG_CLASS_COEFF,
                                            ROGUE_USC_COEFFICIENT_SET_SIZE);
  
@@ -8053,7 +8424,7 @@ index 4199c8a..dc8a32c 100644
     }
  
     case INTERP_MODE_FLAT: {
-@@ -608,19 +619,27 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+@@ -608,19 +626,27 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
     }
  
     case INTERP_MODE_NOPERSPECTIVE:
@@ -8089,7 +8460,66 @@ index 4199c8a..dc8a32c 100644
  }
  
  static pco_instr *
-@@ -2517,6 +2536,68 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
+@@ -1262,7 +1288,9 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
+ {
+    const pco_common_data *common = &tctx->shader->data.common;
+ 
+-   unsigned chans = pco_ref_get_chans(dest);
++   /* Vectorizing might have added components that aren't used. */
++   unsigned chans = util_last_bit(nir_def_components_read(&intr->def));
++   chans = MAX2(chans, 1);
+    ASSERTED unsigned bits = pco_ref_get_bits(dest);
+    assert(bits == 32);
+ 
+@@ -1331,6 +1359,47 @@ static pco_instr *trans_load_buffer(trans_ctx *tctx,
+       base_addr[1] = dynidx_addr_comps[1];
+    }
+ 
++   if (!is_dynidx) {
++      /* Add the dynamic offset first, so that other loads can use the result. */
++      if (!tctx->buffer_base.valid || tctx->buffer_base.sh_index != sh_index) {
++         pco_ref_new_ssa_addr_comps(tctx->func, tctx->buffer_base.addr_comps);
++
++         pco_add64_32(&tctx->b,
++                      tctx->buffer_base.addr_comps[0],
++                      tctx->buffer_base.addr_comps[1],
++                      base_addr[0],
++                      base_addr[1],
++                      pco_ref_hwreg(sh_index + 3, PCO_REG_CLASS_SHARED),
++                      pco_ref_null(),
++                      .s = true);
++
++         tctx->buffer_base.sh_index = sh_index;
++         tctx->buffer_base.valid = true;
++      }
++
++      pco_ref addr_comps[2];
++      pco_ref_new_ssa_addr_comps(tctx->func, addr_comps);
++
++      pco_add64_32(&tctx->b,
++                   addr_comps[0],
++                   addr_comps[1],
++                   tctx->buffer_base.addr_comps[0],
++                   tctx->buffer_base.addr_comps[1],
++                   offset_src,
++                   pco_ref_null(),
++                   .s = true);
++
++      pco_ref addr = pco_ref_new_ssa_addr(tctx->func);
++      pco_vec(&tctx->b, addr, ARRAY_SIZE(addr_comps), addr_comps);
++
++      return pco_ld(&tctx->b,
++                    dest,
++                    pco_ref_drc(PCO_DRC_0),
++                    pco_ref_imm8(chans),
++                    addr,
++                    .mcu_cache_mode_ld = get_ld_cache_mode(intr));
++   }
++
+    pco_ref addr_comps[2];
+    pco_ref_new_ssa_addr_comps(tctx->func, addr_comps);
+ 
+@@ -2517,6 +2586,68 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
        all_dwords_zero = _all_dwords_zero;
     }
  
@@ -8158,7 +8588,7 @@ index 4199c8a..dc8a32c 100644
     return pco_mov(&tctx->b, dest, all_dwords_zero);
  }
  
-@@ -2685,6 +2766,17 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -2685,6 +2816,17 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        break;
     }
  
@@ -8176,7 +8606,7 @@ index 4199c8a..dc8a32c 100644
     case nir_intrinsic_load_push_constant:
        instr =
           trans_load_common_store(tctx,
-@@ -3113,6 +3205,47 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -3113,6 +3255,47 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        enum pco_pck_fmt pck_fmt = pco_pck_format_from_pipe_format(fmt);
        unsigned chans = pco_ref_get_chans(dest);
        bool scale = util_format_is_unorm(fmt) || util_format_is_snorm(fmt);
@@ -8224,7 +8654,7 @@ index 4199c8a..dc8a32c 100644
        instr = pco_unpck(&tctx->b,
                          dest,
                          pco_ref_elem(src[0], 0),
-@@ -3367,6 +3500,8 @@ static inline enum pco_tst_type_main to_tst_type_main(nir_op op, pco_ref src)
+@@ -3367,6 +3550,8 @@ static inline enum pco_tst_type_main to_tst_type_main(nir_op op, pco_ref src)
  
     case nir_op_fmin:
     case nir_op_fmax:
@@ -8233,7 +8663,7 @@ index 4199c8a..dc8a32c 100644
        return PCO_TST_TYPE_MAIN_F32;
  
     case nir_op_icsel_eqz:
-@@ -3571,11 +3706,13 @@ static inline bool is_min(nir_op op)
+@@ -3571,11 +3756,13 @@ static inline bool is_min(nir_op op)
  {
     switch (op) {
     case nir_op_fmin:
@@ -8247,7 +8677,7 @@ index 4199c8a..dc8a32c 100644
     case nir_op_imax:
     case nir_op_umax:
        return false;
-@@ -3767,6 +3904,93 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
+@@ -3767,6 +3954,90 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
                            .roundzero = roundzero);
  }
  
@@ -8292,11 +8722,9 @@ index 4199c8a..dc8a32c 100644
 +
 +/**
 + * \brief Tries to translate a - floor(b), i.e. fract(a) if a == b, to a single
-+ *        fmad and a negation, which most of the time can be merged into the ops
-+ *        using the result.
++ *        fmad.
 + *
-+ * It isn't known in which order .flr and .neg are applied to the same source, so
-+ * calculate -(-a * 1.0 + floor(b)) instead. Only a zero result has another sign.
++ * .flr is applied to a source before .neg (found by testing).
 + */
 +static pco_instr *try_trans_sub_floor(trans_ctx *tctx,
 +                                      nir_alu_instr *alu,
@@ -8326,13 +8754,12 @@ index 4199c8a..dc8a32c 100644
 +         continue;
 +      }
 +
-+      pco_ref tmp = pco_ref_new_ssa32(tctx->func);
-+      pco_fmad(&tctx->b,
-+               tmp,
-+               pco_ref_neg(src[!s]),
-+               pco_fone,
-+               pco_ref_flr(pco_ref_nir_alu_src_t(flr, 0, tctx)));
-+      return pco_fneg(&tctx->b, dest, tmp);
++      return pco_fmad(&tctx->b,
++                      dest,
++                      src[!s],
++                      pco_fone,
++                      pco_ref_neg(
++                         pco_ref_flr(pco_ref_nir_alu_src_t(flr, 0, tctx))));
 +   }
 +
 +   return NULL;
@@ -8341,7 +8768,7 @@ index 4199c8a..dc8a32c 100644
  /**
   * \brief Translates a NIR alu instruction into PCO.
   *
-@@ -3778,6 +4002,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -3778,6 +4049,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
  {
     const nir_op_info *info = &nir_op_infos[alu->op];
     unsigned num_srcs = info->num_inputs;
@@ -8349,7 +8776,7 @@ index 4199c8a..dc8a32c 100644
  
     pco_ref dest = pco_ref_nir_def_t(&alu->def, tctx);
  
-@@ -3804,19 +4029,43 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -3804,19 +4076,43 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_fadd:
@@ -8397,7 +8824,7 @@ index 4199c8a..dc8a32c 100644
        break;
  
     case nir_op_frcp:
-@@ -3840,7 +4089,10 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -3840,7 +4136,10 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_fsat:
@@ -8409,7 +8836,7 @@ index 4199c8a..dc8a32c 100644
        break;
  
     case nir_op_fsin:
-@@ -4107,6 +4359,8 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -4107,6 +4406,8 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
  
     case nir_op_fmin:
     case nir_op_fmax:
@@ -8418,7 +8845,7 @@ index 4199c8a..dc8a32c 100644
  
     case nir_op_imin:
     case nir_op_imax:
-@@ -4142,12 +4396,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -4142,12 +4443,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_unpack_snorm_4x8:
@@ -8432,7 +8859,7 @@ index 4199c8a..dc8a32c 100644
        break;
  
     case nir_op_pack_unorm_4x8:
-@@ -4160,12 +4409,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+@@ -4160,12 +4456,7 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
        break;
  
     case nir_op_unpack_unorm_4x8:
@@ -8446,7 +8873,15 @@ index 4199c8a..dc8a32c 100644
        break;
  
     case nir_op_pack_snorm_2x16:
-@@ -4507,7 +4751,9 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
+@@ -4397,6 +4688,7 @@ static pco_block *trans_block(trans_ctx *tctx,
+    list_addtail(&block->cf_node.link, cf_node_list);
+ 
+    tctx->b = pco_builder_create(tctx->func, pco_cursor_after_block(block));
++   tctx->buffer_base.valid = false;
+ 
+    nir_foreach_instr (ninstr, nblock) {
+       trans_instr(tctx, ninstr);
+@@ -4507,7 +4799,9 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
     nir_gather_types(impl, tctx->float_types, tctx->int_types);
  
     tctx->flag = PCO_CF_NODE_FLAG_BODY;
@@ -8794,8 +9229,33 @@ index fd488b7..8162054 100644
    'pvr_robustness.c',
    'pvr_rt_dataset.c',
    'pvr_spm.c',
+diff --git a/src/imagination/vulkan/pvr_arch_border.c b/src/imagination/vulkan/pvr_arch_border.c
+index 1990433..eb80f89 100644
+--- a/src/imagination/vulkan/pvr_arch_border.c
++++ b/src/imagination/vulkan/pvr_arch_border.c
+@@ -145,6 +145,20 @@ static const struct pvr_tex_format_compressed_table_entry {
+    struct pvr_tex_format_compressed_description desc;
+    bool present;
+ } pvr_tex_format_compressed_table[PVR_TEX_FORMAT_COUNT] = {
++   /*   0 */ FORMAT(ASTC_4X4, ASTC_4x4, U16U16U16U16),
++   /*   1 */ FORMAT(ASTC_5X4, ASTC_5x4, U16U16U16U16),
++   /*   2 */ FORMAT(ASTC_5X5, ASTC_5x5, U16U16U16U16),
++   /*   3 */ FORMAT(ASTC_6X5, ASTC_6x5, U16U16U16U16),
++   /*   4 */ FORMAT(ASTC_6X6, ASTC_6x6, U16U16U16U16),
++   /*   5 */ FORMAT(ASTC_8X5, ASTC_8x5, U16U16U16U16),
++   /*   6 */ FORMAT(ASTC_8X6, ASTC_8x6, U16U16U16U16),
++   /*   7 */ FORMAT(ASTC_8X8, ASTC_8x8, U16U16U16U16),
++   /*   8 */ FORMAT(ASTC_10X5, ASTC_10x5, U16U16U16U16),
++   /*   9 */ FORMAT(ASTC_10X6, ASTC_10x6, U16U16U16U16),
++   /*  10 */ FORMAT(ASTC_10X8, ASTC_10x8, U16U16U16U16),
++   /*  11 */ FORMAT(ASTC_10X10, ASTC_10x10, U16U16U16U16),
++   /*  12 */ FORMAT(ASTC_12X10, ASTC_12x10, U16U16U16U16),
++   /*  13 */ FORMAT(ASTC_12X12, ASTC_12x12, U16U16U16U16),
+    /*  68 */ FORMAT(ETC2_RGB, ETC2_RGB8, U8U8U8U8),
+    /*  69 */ FORMAT(ETC2A_RGBA, ETC2_RGBA8, U8U8U8U8),
+    /*  70 */ FORMAT(ETC2_PUNCHTHROUGHA, ETC2_RGB8A1, U8U8U8U8),
 diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
-index 00d4efc..d43e566 100644
+index 00d4efc..5a9b082 100644
 --- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 +++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 @@ -40,6 +40,7 @@
@@ -9151,7 +9611,15 @@ index 00d4efc..d43e566 100644
                                        4,
                                        &usc_eot_program);
  
-@@ -1067,19 +1313,74 @@ static VkResult pvr_load_op_state_data_create_and_upload(
+@@ -740,6 +986,7 @@ static VkResult pvr_setup_texture_state_words(
+                  TEXSTATE_SAMPLER_WORD0,
+                  sampler) {
+       sampler.non_normalized_coords = true;
++      sampler.addrmode_w = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+       sampler.addrmode_v = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+       sampler.addrmode_u = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+       sampler.minfilter = ROGUE_TEXSTATE_FILTER_POINT;
+@@ -1067,19 +1314,74 @@ static VkResult pvr_load_op_state_data_create_and_upload(
        if (result != VK_SUCCESS)
           return result;
  
@@ -9234,7 +9702,7 @@ index 00d4efc..d43e566 100644
  /**
   * \brief Calculates the stride in pixels based on the pitch in bytes and pixel
   * format.
-@@ -1153,7 +1454,7 @@ static void pvr_setup_pbe_state(
+@@ -1153,7 +1455,7 @@ static void pvr_setup_pbe_state(
      * level?
      */
     surface_params.addr = PVR_DEV_ADDR_OFFSET(
@@ -9243,7 +9711,7 @@ index 00d4efc..d43e566 100644
        plane->offset + plane->layer_size * view_index +
           plane->mip_levels[iview->vk.base_mip_level].offset);
  
-@@ -1164,6 +1465,7 @@ static void pvr_setup_pbe_state(
+@@ -1164,6 +1466,7 @@ static void pvr_setup_pbe_state(
     }
  
     surface_params.mem_layout = image->memlayout;
@@ -9251,7 +9719,7 @@ index 00d4efc..d43e566 100644
     surface_params.stride = pvr_stride_from_pitch(level_pitch, iview->vk.format);
     surface_params.depth = iview->vk.extent.depth;
     surface_params.width = iview->vk.extent.width;
-@@ -1295,15 +1597,13 @@ static bool pvr_sub_cmd_gfx_requires_ds_subtile_alignment(
+@@ -1295,15 +1598,13 @@ static bool pvr_sub_cmd_gfx_requires_ds_subtile_alignment(
  {
     const struct pvr_image *const ds_image =
        pvr_image_view_get_image(job->ds.iview);
@@ -9269,7 +9737,7 @@ index 00d4efc..d43e566 100644
        return false;
     }
  
-@@ -1334,8 +1634,6 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -1334,8 +1635,6 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
        container_of(gfx_sub_cmd, struct pvr_sub_cmd, gfx);
     struct pvr_ds_attachment *const ds = &gfx_sub_cmd->job.ds;
     const struct pvr_image *const ds_image = pvr_image_view_get_image(ds->iview);
@@ -9278,7 +9746,7 @@ index 00d4efc..d43e566 100644
     const VkFormat copy_format = pvr_get_raw_copy_format(ds_image->vk.format);
  
     struct pvr_suballoc_bo *buffer;
-@@ -1365,9 +1663,8 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -1365,9 +1664,8 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
                                         &scale.height);
  
     rounded_size = (VkExtent2D){
@@ -9290,7 +9758,7 @@ index 00d4efc..d43e566 100644
     };
  
     buffer_layer_size = vk_format_get_blocksize(ds_image->vk.format) *
-@@ -1488,6 +1785,199 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -1488,6 +1786,199 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
     return VK_SUCCESS;
  }
  
@@ -9490,7 +9958,7 @@ index 00d4efc..d43e566 100644
  struct pvr_emit_state {
     uint32_t pbe_cs_words[PVR_MAX_COLOR_ATTACHMENTS]
                          [ROGUE_NUM_PBESTATE_STATE_WORDS];
-@@ -1646,11 +2136,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1646,11 +2137,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
     if (sub_cmd->barrier_store) {
        /* Store to the SPM scratch buffer. */
  
@@ -9502,7 +9970,7 @@ index 00d4efc..d43e566 100644
        /* There can only ever be one frag job running on the hardware at any one
         * time, and a context switch is not allowed mid-tile, so instead of
         * allocating a new scratch buffer we can reuse the SPM scratch buffer to
-@@ -1711,6 +2196,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1711,6 +2197,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
               sizeof(job->pbe_reg_words));
     }
  
@@ -9511,7 +9979,7 @@ index 00d4efc..d43e566 100644
     if (sub_cmd->barrier_load) {
        job->enable_bg_tag = true;
        job->process_empty_tiles = true;
-@@ -1723,13 +2210,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1723,13 +2211,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                     spm_bgobj_state->pds_reg_values,
                     ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
  
@@ -9525,7 +9993,7 @@ index 00d4efc..d43e566 100644
        /* Configure the job view state for a barrier load */
        assert(!job->view_state.view_index);
        job->view_state.force_pds_bgnd_reg_values_zero = true;
-@@ -1749,19 +2229,65 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1749,19 +2230,65 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
  
        job->enable_bg_tag = render_pass_info->enable_bg_tag;
        job->process_empty_tiles = render_pass_info->process_empty_tiles;
@@ -9595,7 +10063,7 @@ index 00d4efc..d43e566 100644
     }
  
     render_target = pvr_get_render_target(hw_render, rstate);
-@@ -1779,15 +2305,23 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1779,15 +2306,23 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
  
     job->ctrl_stream_addr = pvr_csb_get_start_address(&sub_cmd->control_stream);
  
@@ -9627,7 +10095,7 @@ index 00d4efc..d43e566 100644
  
     job->pixel_output_width = pvr_get_pixel_output_width(hw_render, dev_info);
  
-@@ -1806,12 +2340,17 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1806,12 +2341,17 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
              ds_plane->mip_levels[ds_iview->vk.base_mip_level].pitch;
           const bool render_area_is_tile_aligned =
              pvr_is_render_area_tile_aligned(cmd_buffer, ds_iview);
@@ -9646,7 +10114,7 @@ index 00d4efc..d43e566 100644
  
           job->ds.stride =
              pvr_stride_from_pitch(level_pitch, ds_iview->vk.format);
-@@ -1872,7 +2411,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1872,7 +2412,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 d_store = true;
  
                 if (hw_render->depth_store && render_area_is_tile_aligned &&
@@ -9656,7 +10124,7 @@ index 00d4efc..d43e566 100644
                    d_store = false;
                    store_was_optimised_out = true;
                 }
-@@ -1882,7 +2422,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1882,7 +2423,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 d_load = true;
              } else if (hw_render->depth_init == VK_ATTACHMENT_LOAD_OP_LOAD) {
                 enum pvr_depth_stencil_usage depth_usage = sub_cmd->depth_usage;
@@ -9666,7 +10134,7 @@ index 00d4efc..d43e566 100644
              } else {
                 d_load = sub_cmd->barrier_load;
              }
-@@ -1896,7 +2437,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1896,7 +2438,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 s_store = true;
  
                 if (hw_render->stencil_store && render_area_is_tile_aligned &&
@@ -9676,7 +10144,7 @@ index 00d4efc..d43e566 100644
                    s_store = false;
                    store_was_optimised_out = true;
                 }
-@@ -1907,7 +2449,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1907,7 +2450,8 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
              } else if (hw_render->stencil_init == VK_ATTACHMENT_LOAD_OP_LOAD) {
                 enum pvr_depth_stencil_usage stencil_usage =
                    sub_cmd->stencil_usage;
@@ -9686,7 +10154,7 @@ index 00d4efc..d43e566 100644
              } else {
                 s_load = sub_cmd->barrier_load;
              }
-@@ -1937,8 +2480,15 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1937,8 +2481,15 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
                 job->ds.load.s = true;
           }
  
@@ -9704,7 +10172,7 @@ index 00d4efc..d43e566 100644
              job->process_empty_tiles = true;
           }
  
-@@ -1987,6 +2537,10 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -1987,6 +2538,10 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
        job->samples = VK_SAMPLE_COUNT_1_BIT;
     }
  
@@ -9715,7 +10183,7 @@ index 00d4efc..d43e566 100644
     if (sub_cmd->max_tiles_in_flight ==
         PVR_GET_FEATURE_VALUE(dev_info, isp_max_tiles_in_flight, 1U)) {
        /* Use the default limit based on the partition store. */
-@@ -2006,8 +2560,24 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+@@ -2006,8 +2561,24 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
        job->run_frag = true;
     }
  
@@ -9742,7 +10210,7 @@ index 00d4efc..d43e566 100644
  
     return VK_SUCCESS;
  }
-@@ -2465,6 +3035,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+@@ -2465,6 +3036,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
     switch (sub_cmd->type) {
     case PVR_SUB_CMD_TYPE_GRAPHICS: {
        struct pvr_sub_cmd_gfx *const gfx_sub_cmd = &sub_cmd->gfx;
@@ -9754,7 +10222,7 @@ index 00d4efc..d43e566 100644
        const bool secondary_cont =
           cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
           cmd_buffer->usage_flags &
-@@ -2500,6 +3075,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+@@ -2500,6 +3076,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
        }
  
        if (secondary_cont) {
@@ -9766,7 +10234,7 @@ index 00d4efc..d43e566 100644
           result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
           if (result != VK_SUCCESS)
              return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
-@@ -2711,6 +3291,10 @@ void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer
+@@ -2711,6 +3292,10 @@ void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer
            0U,
            sizeof(cmd_buffer->state.ppp_state));
  
@@ -9777,7 +10245,7 @@ index 00d4efc..d43e566 100644
     cmd_buffer->state.dirty.vertex_bindings = true;
     cmd_buffer->state.dirty.gfx_pipeline_binding = true;
  
-@@ -2756,6 +3340,31 @@ pvr_cmd_buffer_in_render_pass(const struct pvr_cmd_buffer *const cmd_buffer)
+@@ -2756,6 +3341,31 @@ pvr_cmd_buffer_in_render_pass(const struct pvr_cmd_buffer *const cmd_buffer)
     return rp_info->pass || rp_info->dynamic_render;
  }
  
@@ -9809,7 +10277,7 @@ index 00d4efc..d43e566 100644
  VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
                                             enum pvr_sub_cmd_type type)
  {
-@@ -2820,12 +3429,18 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2820,12 +3430,18 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
           if (state->render_pass_info.dynamic_render) {
              sub_cmd->is_suspend = state->render_pass_info.suspend;
              sub_cmd->is_resume = state->render_pass_info.resume;
@@ -9829,7 +10297,7 @@ index 00d4efc..d43e566 100644
           } else {
              sub_cmd->gfx.hw_render_idx =
                 state->render_pass_info.current_hw_subpass;
-@@ -2854,6 +3469,10 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2854,6 +3470,10 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
                        &sub_cmd->gfx.control_stream);
        }
  
@@ -9840,7 +10308,7 @@ index 00d4efc..d43e566 100644
        sub_cmd->gfx.sec_query_indices = UTIL_DYNARRAY_INIT;
        sub_cmd->gfx.unbound_deferred_clears = UTIL_DYNARRAY_INIT;
        break;
-@@ -2906,6 +3525,21 @@ pvr_arch_cmd_buffer_alloc_mem(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2906,6 +3526,21 @@ pvr_arch_cmd_buffer_alloc_mem(struct pvr_cmd_buffer *cmd_buffer,
     else
        UNREACHABLE("Unknown heap type");
  
@@ -9862,7 +10330,7 @@ index 00d4efc..d43e566 100644
     result =
        pvr_bo_suballoc(allocator, size, cache_line_size, false, &suballoc_bo);
     if (result != VK_SUCCESS)
-@@ -3145,6 +3779,8 @@ void PVR_PER_ARCH(CmdPushDescriptorSet2KHR)(VkCommandBuffer commandBuffer,
+@@ -3145,6 +3780,8 @@ void PVR_PER_ARCH(CmdPushDescriptorSet2KHR)(VkCommandBuffer commandBuffer,
        pvr_cmd_push_descriptor_set(cmd_buffer, pPushDescriptorSetInfo,
                                    VK_PIPELINE_BIND_POINT_GRAPHICS);
        cmd_buffer->state.dirty.gfx_desc_dirty = true;
@@ -9871,7 +10339,7 @@ index 00d4efc..d43e566 100644
     }
  }
  
-@@ -3158,10 +3794,13 @@ void PVR_PER_ARCH(CmdPushDescriptorSetWithTemplate2KHR)(VkCommandBuffer commandB
+@@ -3158,10 +3795,13 @@ void PVR_PER_ARCH(CmdPushDescriptorSetWithTemplate2KHR)(VkCommandBuffer commandB
     pvr_cmd_push_descriptor_set_template(cmd_buffer, pPushDescriptorSetInfo,
                                          template->bind_point);
  
@@ -9887,7 +10355,7 @@ index 00d4efc..d43e566 100644
  }
  
  void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
-@@ -3192,12 +3831,22 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
+@@ -3192,12 +3832,22 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
              pipeline_layout->set_layouts[desc_set]);
  
        for (unsigned u = 0; u < set_layout->dynamic_buffer_count; ++u) {
@@ -9911,7 +10379,7 @@ index 00d4efc..d43e566 100644
           if (graphics_desc_state->sets[desc_set] != set) {
              graphics_desc_state->sets[desc_set] = set;
              graphics_desc_state->dirty_sets |= BITFIELD_BIT(desc_set);
-@@ -3241,10 +3890,16 @@ void PVR_PER_ARCH(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
+@@ -3241,10 +3891,16 @@ void PVR_PER_ARCH(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
        VK_FROM_HANDLE(pvr_buffer, buffer, pBuffers[i]);
        const uint64_t size = pSizes ? pSizes[i] : VK_WHOLE_SIZE;
  
@@ -9929,7 +10397,7 @@ index 00d4efc..d43e566 100644
        };
     }
  
-@@ -3419,6 +4074,17 @@ static inline VkResult pvr_render_targets_datasets_create(
+@@ -3419,6 +4075,17 @@ static inline VkResult pvr_render_targets_datasets_create(
        if (render_target->valid_mask & BITFIELD_BIT(view_idx))
           continue;
  
@@ -9947,7 +10415,7 @@ index 00d4efc..d43e566 100644
        result = pvr_arch_render_target_dataset_create(device,
                                                       rstate->width,
                                                       rstate->height,
-@@ -3627,15 +4293,23 @@ pvr_perform_start_of_render_clears(struct pvr_cmd_buffer *cmd_buffer,
+@@ -3627,15 +4294,23 @@ pvr_perform_start_of_render_clears(struct pvr_cmd_buffer *cmd_buffer,
     }
  
     info->enable_bg_tag = !!hw_render->color_init_count;
@@ -9978,7 +10446,7 @@ index 00d4efc..d43e566 100644
     }
  
     if (hw_render->ds_attach_idx != VK_ATTACHMENT_UNUSED) {
-@@ -3972,6 +4646,13 @@ pvr_resolve_image_copy_region_init(const struct pvr_image_view *const src_view,
+@@ -3972,6 +4647,13 @@ pvr_resolve_image_copy_region_init(const struct pvr_image_view *const src_view,
     pvr_resolve_offset_init(info, &region->srcOffset);
     pvr_resolve_offset_init(info, &region->dstOffset);
  
@@ -9992,7 +10460,7 @@ index 00d4efc..d43e566 100644
     region->extent = (VkExtent3D){
        .width = info->render_area.extent.width,
        .height = info->render_area.extent.height,
-@@ -4138,6 +4819,30 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
+@@ -4138,6 +4820,30 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
     return pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
  }
  
@@ -10023,7 +10491,7 @@ index 00d4efc..d43e566 100644
  void PVR_PER_ARCH(CmdBeginRenderPass2)(
     VkCommandBuffer commandBuffer,
     const VkRenderPassBeginInfo *pRenderPassBeginInfo,
-@@ -4191,6 +4896,12 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+@@ -4191,6 +4897,12 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
     assert(pass->subpasses[0].pipeline_bind_point ==
            VK_PIPELINE_BIND_POINT_GRAPHICS);
  
@@ -10036,7 +10504,7 @@ index 00d4efc..d43e566 100644
     result =
        pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
     if (result != VK_SUCCESS)
-@@ -4217,14 +4928,15 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+@@ -4217,14 +4929,15 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
  static inline bool
  pvr_can_pbe_resolve_attachment(const struct pvr_device_info *dev_info,
                                 VkFormat vk_format,
@@ -10055,7 +10523,7 @@ index 00d4efc..d43e566 100644
        return false;
  
     if (resolve_mode != VK_RESOLVE_MODE_AVERAGE_BIT)
-@@ -4313,9 +5025,9 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4313,9 +5026,9 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
  
        state->render_pass_info.attachments[cur_attach_idx] = iview;
        state->render_pass_info.rstate->height =
@@ -10067,7 +10535,7 @@ index 00d4efc..d43e566 100644
  
        mrt_attachment_map[i] = mrt_count;
        attachment_formats[mrt_count++] = iview->vk.view_format;
-@@ -4335,7 +5047,8 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4335,7 +5048,8 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
        attachment->is_pbe_downscalable = pvr_can_pbe_resolve_attachment(
           &cmd_buffer->device->pdevice->dev_info,
           iview->vk.view_format,
@@ -10077,7 +10545,7 @@ index 00d4efc..d43e566 100644
  
        dr_info->color_attachments[i].index_color = cur_attach_idx;
        dr_info->hw_render.sample_count =
-@@ -4361,7 +5074,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4361,7 +5075,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
  
           dr_info->color_attachments[i].index_resolve = resolve_attach_idx;
           dr_info->hw_render.has_side_effects = true;
@@ -10085,7 +10553,7 @@ index 00d4efc..d43e566 100644
           dr_info->hw_render.eot_surface_count++;
  
           resolve_attach->sample_count = image->vk.samples;
-@@ -4399,8 +5111,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+@@ -4399,8 +5112,6 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
  
        if (attachment->store_op == VK_ATTACHMENT_STORE_OP_STORE)
           dr_info->hw_render.eot_surface_count++;
@@ -10094,7 +10562,7 @@ index 00d4efc..d43e566 100644
  
        if (attachment->store_op == VK_ATTACHMENT_STORE_OP_STORE ||
            attachment->resolve_mode) {
-@@ -4780,15 +5490,16 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
+@@ -4780,15 +5491,16 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
  
        image = pvr_image_view_get_image(iview);
  
@@ -10114,7 +10582,7 @@ index 00d4efc..d43e566 100644
  
        dr_info->hw_render.ds_attach_idx = attach_idx;
        dr_info->hw_render.depth_init = ds_attach->load_op;
-@@ -4844,7 +5555,7 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
+@@ -4844,7 +5556,7 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
           dr_info->hw_render.ds_attach_resolve_idx = attach_idx;
           dr_info->hw_render.has_side_effects = true;
  
@@ -10123,7 +10591,7 @@ index 00d4efc..d43e566 100644
  
           resolve_ds_attach->vk_format = ds_attach->vk_format;
           resolve_ds_attach->sample_count = 1;
-@@ -4943,12 +5654,23 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+@@ -4943,12 +5655,23 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
        assert(state->current_sub_cmd->is_dynamic_render);
        assert(state->current_sub_cmd->is_suspend);
  
@@ -10148,7 +10616,7 @@ index 00d4efc..d43e566 100644
     result =
        pvr_dynamic_render_info_create(cmd_buffer, pRenderingInfo, &dr_info);
     if (result != VK_SUCCESS) {
-@@ -5034,8 +5756,9 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+@@ -5034,8 +5757,9 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
                                          &cmd_buffer->vk.pool->alloc,
                                          &dr_info->hw_render.load_op_state);
     if (result != VK_SUCCESS) {
@@ -10159,7 +10627,7 @@ index 00d4efc..d43e566 100644
     }
  
     pvr_perform_start_of_render_clears(cmd_buffer, resume);
-@@ -5083,6 +5806,9 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
+@@ -5083,6 +5807,9 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
  
  exit_teardown_render:
     state->render_pass_info.dynamic_render = false;
@@ -10169,7 +10637,7 @@ index 00d4efc..d43e566 100644
     pvr_cmd_buffer_clear_values_free(cmd_buffer);
     pvr_cmd_buffer_attachments_free(cmd_buffer);
  }
-@@ -5124,7 +5850,7 @@ static void pvr_cmd_buffer_state_from_dynamic_inheritance(
+@@ -5124,7 +5851,7 @@ static void pvr_cmd_buffer_state_from_dynamic_inheritance(
  
     if (dr_info->attachment_count) {
        dr_info->attachments =
@@ -10178,7 +10646,7 @@ index 00d4efc..d43e566 100644
                     sizeof(*dr_info->attachments) * dr_info->attachment_count,
                     8,
                     VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-@@ -5491,8 +6217,12 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5491,8 +6218,12 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
            *    add that to the address provided here.
            */
           const pvr_dev_addr_t addr =
@@ -10193,7 +10661,7 @@ index 00d4efc..d43e566 100644
  
           PVR_WRITE(qword_buffer,
                     addr.addr,
-@@ -5519,7 +6249,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5519,7 +6250,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
               */
              addr = PVR_DEV_ADDR_OFFSET(
                 cmd_buffer->device->robustness_buffer->vma->dev_addr,
@@ -10203,7 +10671,7 @@ index 00d4efc..d43e566 100644
           } else {
              addr = PVR_DEV_ADDR_OFFSET(binding->buffer->dev_addr,
                                         binding->offset + attribute->offset);
-@@ -5546,10 +6277,10 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5546,10 +6278,10 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
              &cmd_buffer->vk.dynamic_graphics_state;
           uint32_t stride =
              dynamic_state->vi_binding_strides[ddmadt_src3->binding_index];
@@ -10216,7 +10684,7 @@ index 00d4efc..d43e566 100644
           uint64_t control_qword;
           uint32_t control_dword;
  
-@@ -5575,19 +6306,16 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5575,19 +6307,16 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
            * See also the pseudocode in pvr_pds_generate_vertex_primary_program()
            * before the "LAST DDMAD" mark, which explains how DDMAD(T) works.
            */
@@ -10246,7 +10714,7 @@ index 00d4efc..d43e566 100644
           }
           valid_buffer_size += dma_size;
  
-@@ -5610,7 +6338,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5610,7 +6339,8 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
              (struct pvr_const_map_entry_vertex_attribute_max_index *)entries;
           const struct pvr_vertex_binding *const binding =
              &state->vertex_bindings[attribute->binding_index];
@@ -10256,7 +10724,7 @@ index 00d4efc..d43e566 100644
           const uint32_t attribute_end =
              attribute->offset + attribute->attrib_size_in_bytes;
           const struct vk_dynamic_graphics_state *dynamic_state =
-@@ -5646,8 +6375,11 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+@@ -5646,8 +6376,11 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
              (const struct pvr_const_map_entry_vertex_attribute_stride *)entries;
           const struct vk_dynamic_graphics_state *dynamic_state =
              &cmd_buffer->vk.dynamic_graphics_state;
@@ -10269,7 +10737,7 @@ index 00d4efc..d43e566 100644
  
           PVR_WRITE(dword_buffer,
                     stride,
-@@ -5699,6 +6431,47 @@ static VkResult pvr_flush_push_descriptors(
+@@ -5699,6 +6432,47 @@ static VkResult pvr_flush_push_descriptors(
     return VK_SUCCESS;
  }
  
@@ -10317,7 +10785,7 @@ index 00d4efc..d43e566 100644
  static VkResult pvr_setup_descriptor_mappings(
     struct pvr_cmd_buffer *const cmd_buffer,
     enum pvr_stage_allocation stage,
-@@ -5781,11 +6554,20 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -5781,11 +6555,20 @@ static VkResult pvr_setup_descriptor_mappings(
           descriptor_set = desc_state->sets[desc_set];
           assert(descriptor_set);
  
@@ -10343,7 +10811,7 @@ index 00d4efc..d43e566 100644
  
           if (result != VK_SUCCESS)
              return result;
-@@ -5797,6 +6579,49 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -5797,6 +6580,49 @@ static VkResult pvr_setup_descriptor_mappings(
        }
     }
  
@@ -10393,7 +10861,7 @@ index 00d4efc..d43e566 100644
     if (data->common.push_consts.range.count) {
        /* Handle running with undefined push constants. */
        if (!state->push_consts[stage].dev_addr.addr) {
-@@ -5906,7 +6731,7 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -5906,7 +6732,7 @@ static VkResult pvr_setup_descriptor_mappings(
        buffer++;
     }
  
@@ -10402,7 +10870,7 @@ index 00d4efc..d43e566 100644
        unsigned spill_block_size = data->common.spilled_temps * sizeof(uint32_t);
        spill_block_size = spill_block_size ? spill_block_size : sizeof(uint32_t);
  
-@@ -6208,6 +7033,38 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -6208,6 +7034,38 @@ static VkResult pvr_setup_descriptor_mappings(
        buffer++;
     }
  
@@ -10441,7 +10909,7 @@ index 00d4efc..d43e566 100644
     struct pvr_pds_upload pds_upload;
  
     pvr_cmd_buffer_upload_pds_data(cmd_buffer,
-@@ -6217,7 +7074,10 @@ static VkResult pvr_setup_descriptor_mappings(
+@@ -6217,7 +7075,10 @@ static VkResult pvr_setup_descriptor_mappings(
                                    &pds_upload);
  
     uint32_t *pds_data = pvr_bo_suballoc_get_map_addr(pds_upload.pvr_bo);
@@ -10453,7 +10921,7 @@ index 00d4efc..d43e566 100644
  
     *descriptor_data_offset_out =
        pds_upload.pvr_bo->dev_addr.addr -
-@@ -6719,23 +7579,32 @@ static void
+@@ -6719,23 +7580,32 @@ static void
  pvr_update_draw_state(struct pvr_cmd_buffer_state *const state,
                        const struct pvr_cmd_buffer_draw_state *const draw_state)
  {
@@ -10496,7 +10964,7 @@ index 00d4efc..d43e566 100644
        state->dirty.draw_base_instance = true;
     }
  
-@@ -7294,6 +8163,64 @@ pvr_get_geom_region_clip_align_size(struct pvr_device_info *const dev_info)
+@@ -7294,6 +8164,64 @@ pvr_get_geom_region_clip_align_size(struct pvr_device_info *const dev_info)
     return 16U + 16U * (!PVR_HAS_FEATURE(dev_info, tile_size_16x16));
  }
  
@@ -10561,7 +11029,7 @@ index 00d4efc..d43e566 100644
  static void
  pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
  {
-@@ -7306,10 +8233,12 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7306,10 +8234,12 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
     struct pvr_device_info *const dev_info =
        &cmd_buffer->device->pdevice->dev_info;
  
@@ -10578,7 +11046,7 @@ index 00d4efc..d43e566 100644
        struct pvr_depth_bias_state depth_bias = {
           .constant_factor = pvr_calculate_final_depth_bias_contant_factor(
              dev_info,
-@@ -7320,11 +8249,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7320,11 +8250,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
        };
  
        ppp_state->depthbias_scissor_indices.depthbias_index =
@@ -10596,7 +11064,7 @@ index 00d4efc..d43e566 100644
        header->pres_ispctl_dbsc = true;
     }
  
-@@ -7368,13 +8301,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7368,13 +8302,15 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
           word1.scw1_ymin = y;
        }
  
@@ -10613,7 +11081,7 @@ index 00d4efc..d43e566 100644
  
        /* Calculate region clip. */
  
-@@ -7408,8 +8343,11 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+@@ -7408,8 +8344,11 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
        }
  
        ppp_state->depthbias_scissor_indices.scissor_index =
@@ -10627,7 +11095,7 @@ index 00d4efc..d43e566 100644
  
        util_dynarray_append(&cmd_buffer->scissor_array,
                             cmd_buffer->scissor_words);
-@@ -7639,20 +8577,57 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -7639,20 +8578,57 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
     struct pvr_pds_upload pds_coeff_program;
     VkResult result;
  
@@ -10693,7 +11161,7 @@ index 00d4efc..d43e566 100644
  
     const uint32_t pds_uniform_size =
        DIV_ROUND_UP(pdsc_program_data_size(descriptor_program) / sizeof(uint32_t),
-@@ -7696,8 +8671,7 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -7696,8 +8672,7 @@ pvr_setup_fragment_state_pointers(struct pvr_cmd_buffer *const cmd_buffer,
     pvr_csb_pack (&ppp_state->pds.texture_uniform_code_base,
                   TA_STATE_PDS_TEXUNICODEBASE,
                   tex_base) {
@@ -10703,7 +11171,7 @@ index 00d4efc..d43e566 100644
     }
  
     pvr_csb_pack (&ppp_state->pds.size_info1, TA_STATE_PDS_SIZEINFO1, info1) {
-@@ -7948,7 +8922,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -7948,7 +8923,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
                   "Following header check assumes 1 dword sized header.");
     /* If the header is empty we exit early and prevent a bo alloc of 0 size. */
     if (ppp_state_words[0] == 0)
@@ -10712,7 +11180,7 @@ index 00d4efc..d43e566 100644
  
     if (header->pres_ispctl) {
        pvr_csb_write_value(buffer_ptr, TA_STATE_ISPCTL, ppp_state->isp.control);
-@@ -8164,6 +9138,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8164,6 +9139,7 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
  
     pvr_csb_clear_relocation_mark(control_stream);
  
@@ -10720,7 +11188,7 @@ index 00d4efc..d43e566 100644
     if (emit_dbsc && cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
        struct pvr_deferred_cs_command cmd;
  
-@@ -8182,11 +9157,14 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8182,11 +9158,14 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
  
           pvr_csb_clear_relocation_mark(control_stream);
  
@@ -10736,7 +11204,7 @@ index 00d4efc..d43e566 100644
              },
           };
        } else {
-@@ -8288,6 +9266,10 @@ static inline bool pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
+@@ -8288,6 +9267,10 @@ static inline bool pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE) ||
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK) ||
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_OP) ||
@@ -10747,7 +11215,7 @@ index 00d4efc..d43e566 100644
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_ENABLE) ||
            BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_LINE_WIDTH) ||
            BITSET_TEST(dynamic_dirty,
-@@ -8378,12 +9360,16 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8378,12 +9361,16 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
  
     pvr_setup_isp_depth_bias_scissor_state(cmd_buffer);
  
@@ -10766,7 +11234,7 @@ index 00d4efc..d43e566 100644
        pvr_setup_viewport(cmd_buffer);
     }
  
-@@ -8465,8 +9451,9 @@ void pvr_arch_calculate_vertex_cam_size(const struct pvr_device_info *dev_info,
+@@ -8465,8 +9452,9 @@ void pvr_arch_calculate_vertex_cam_size(const struct pvr_device_info *dev_info,
        } else if (uvs_vertex_vector_size_in_dwords < (44U * 4U)) {
           *cam_size_out = 7U;
           *vs_max_instances_out = 8U;
@@ -10778,7 +11246,7 @@ index 00d4efc..d43e566 100644
                   uvs_vertex_vector_size_in_dwords < (64U * 4U)) {
           *cam_size_out = 7U;
           *vs_max_instances_out = 4U;
-@@ -8507,8 +9494,8 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8507,8 +9495,8 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
     /* FIXME: Assume all state is dirty for the moment. */
     struct pvr_device_info *const dev_info =
        &cmd_buffer->device->pdevice->dev_info;
@@ -10789,7 +11257,7 @@ index 00d4efc..d43e566 100644
     struct ROGUE_VDMCTRL_VDM_STATE0 header = { pvr_cmd_header(
        VDMCTRL_VDM_STATE0) };
     struct vk_dynamic_graphics_state *const dynamic_state =
-@@ -8523,7 +9510,7 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
+@@ -8523,7 +9511,7 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
     uint32_t cam_size;
  
     /* CAM Calculations and HW state take vertex size aligned to DWORDS. */
@@ -10798,7 +11266,7 @@ index 00d4efc..d43e566 100644
  
     pvr_arch_calculate_vertex_cam_size(dev_info,
                                        vs_data->vs.vtxouts,
-@@ -8682,20 +9669,24 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+@@ -8682,20 +9670,24 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
  
     sub_cmd->frag_uses_atomic_ops |= fs_data->common.uses.atomics;
     sub_cmd->frag_has_side_effects |= fs_data->common.uses.side_effects;
@@ -10826,7 +11294,7 @@ index 00d4efc..d43e566 100644
     fstencil_writemask_zero = (dynamic_state->ds.stencil.front.write_mask == 0);
     bstencil_writemask_zero = (dynamic_state->ds.stencil.back.write_mask == 0);
  
-@@ -8761,15 +9752,53 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+@@ -8761,15 +9753,53 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
      * stage. In such cases we could avoid regenerating the descriptor PDS
      * program.
      */
@@ -10887,7 +11355,7 @@ index 00d4efc..d43e566 100644
        state->dirty.fragment_descriptors = true;
     }
  
-@@ -8819,6 +9848,7 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+@@ -8819,6 +9849,7 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
  
     vk_dynamic_graphics_state_clear_dirty(dynamic_state);
     state->dirty.gfx_desc_dirty = false;
@@ -10895,7 +11363,7 @@ index 00d4efc..d43e566 100644
     state->dirty.draw_base_instance = false;
     state->dirty.draw_variant = false;
     state->dirty.fragment_descriptors = false;
-@@ -9142,6 +10172,10 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+@@ -9142,6 +10173,10 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
  
     PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
  
@@ -10906,7 +11374,7 @@ index 00d4efc..d43e566 100644
     PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW);
  
     pvr_update_draw_state(state, &draw_state);
-@@ -9188,6 +10222,10 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+@@ -9188,6 +10223,10 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
  
     PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
  
@@ -10917,7 +11385,7 @@ index 00d4efc..d43e566 100644
     PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED);
  
     pvr_update_draw_state(state, &draw_state);
-@@ -9302,6 +10340,21 @@ end_cmd_draw_indirect:
+@@ -9302,6 +10341,21 @@ end_cmd_draw_indirect:
     PVR_TRACE_END_DRAW(cmd_buffer);
  }
  
@@ -10939,7 +11407,7 @@ index 00d4efc..d43e566 100644
  static VkResult
  pvr_cmd_buffer_insert_barrier_event(struct pvr_cmd_buffer *cmd_buffer,
                                      uint32_t src_stage_mask,
-@@ -9322,6 +10375,8 @@ pvr_cmd_buffer_insert_barrier_event(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9322,6 +10376,8 @@ pvr_cmd_buffer_insert_barrier_event(struct pvr_cmd_buffer *cmd_buffer,
        },
     };
  
@@ -10948,7 +11416,7 @@ index 00d4efc..d43e566 100644
     return pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
  }
  
-@@ -9347,6 +10402,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9347,6 +10403,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
     struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
     struct pvr_ppp_state *const ppp_state = &state->ppp_state;
     uint32_t stream0, stream1, stream2;
@@ -10956,7 +11424,7 @@ index 00d4efc..d43e566 100644
     pdsc_program **draw_program;
     VkResult result;
  
-@@ -9369,7 +10425,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9369,7 +10426,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
        },
     };
  
@@ -10965,7 +11433,7 @@ index 00d4efc..d43e566 100644
     *draw_program = pdsc_precomp_xfb_vertex_count_variant(NULL, 0);
     pdsc_finalize_program(*draw_program);
  
-@@ -9439,6 +10495,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9439,6 +10496,7 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
        ROGUE_TA_STATE_STREAM_OUT1_PDS_DATA_SIZE_UNIT_SIZE,
        cache_line_size,
        &draw_program_info->pds_program);
@@ -10973,7 +11441,7 @@ index 00d4efc..d43e566 100644
     if (result != VK_SUCCESS)
        return result;
  
-@@ -9458,6 +10515,25 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9458,6 +10516,25 @@ pvr_update_indirect_draw_byte_count_ext(struct pvr_cmd_buffer *cmd_buffer,
     return VK_SUCCESS;
  }
  
@@ -10999,7 +11467,7 @@ index 00d4efc..d43e566 100644
  void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
                                                 uint32_t drawCount,
                                                 uint32_t firstInstance,
-@@ -9497,9 +10573,20 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+@@ -9497,9 +10574,20 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
  
     pvr_update_draw_state(state, &draw_state);
  
@@ -11023,7 +11491,7 @@ index 00d4efc..d43e566 100644
     if (result != VK_SUCCESS)
        return;
  
-@@ -9544,6 +10631,13 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+@@ -9544,6 +10632,13 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
     if (result != VK_SUCCESS)
        return;
  
@@ -11037,7 +11505,7 @@ index 00d4efc..d43e566 100644
     /* Save the required fields before clearing render_pass_info struct. */
     attachments = state->render_pass_info.attachments;
     clear_values = state->render_pass_info.clear_values;
-@@ -9554,9 +10648,56 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+@@ -9554,9 +10649,56 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
     state->render_pass_info.clear_values = clear_values;
  }
  
@@ -11096,7 +11564,7 @@ index 00d4efc..d43e566 100644
  {
     struct vk_dynamic_graphics_state *const dynamic_state =
        &cmd_buffer->vk.dynamic_graphics_state;
-@@ -9567,17 +10708,23 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9567,17 +10709,23 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        util_dynarray_num_elements(&cmd_buffer->scissor_array,
                                   struct pvr_scissor_words);
  
@@ -11127,7 +11595,7 @@ index 00d4efc..d43e566 100644
           struct pvr_suballoc_bo *suballoc_bo;
           uint32_t ppp_state[num_dwords];
           VkResult result;
-@@ -9587,8 +10734,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9587,8 +10735,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           }
  
           pvr_csb_pack (&ppp_state[1], TA_STATE_ISPDBSC, ispdbsc) {
@@ -11138,7 +11606,7 @@ index 00d4efc..d43e566 100644
           }
  
           result = pvr_arch_cmd_buffer_upload_general(cmd_buffer,
-@@ -9598,12 +10745,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9598,12 +10746,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           if (result != VK_SUCCESS)
              return result;
  
@@ -11153,7 +11621,7 @@ index 00d4efc..d43e566 100644
              state.addrlsb = suballoc_bo->dev_addr;
           }
  
-@@ -9611,10 +10758,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9611,10 +10759,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        }
  
        case PVR_DEFERRED_CS_COMMAND_TYPE_DBSC2: {
@@ -11170,7 +11638,7 @@ index 00d4efc..d43e566 100644
  
           uint32_t *const addr =
              (uint32_t *)pvr_bo_suballoc_get_map_addr(cmd->dbsc2.ppp_cs_bo) +
-@@ -9623,8 +10772,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9623,8 +10773,8 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           assert(pvr_bo_suballoc_get_map_addr(cmd->dbsc2.ppp_cs_bo));
  
           pvr_csb_pack (addr, TA_STATE_ISPDBSC, ispdbsc) {
@@ -11181,7 +11649,7 @@ index 00d4efc..d43e566 100644
           }
  
           break;
-@@ -9648,6 +10797,43 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9648,6 +10798,43 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
     return VK_SUCCESS;
  }
  
@@ -11225,7 +11693,7 @@ index 00d4efc..d43e566 100644
  /* Caller needs to make sure that it ends the current sub_cmd. This function
   * only creates a copy of sec_sub_cmd and links it to the cmd_buffer's
   * sub_cmd list.
-@@ -9745,6 +10931,10 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9745,6 +10932,10 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
                          sec_sub_cmd,
                          &sec_cmd_buffer->sub_cmds,
                          link) {
@@ -11236,7 +11704,7 @@ index 00d4efc..d43e566 100644
        /* Only graphics secondary execution supported within a renderpass. */
        assert(sec_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
  
-@@ -9770,22 +10960,23 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9770,22 +10961,23 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        }
  
        if (pvr_cmd_uses_deferred_cs_cmds(sec_cmd_buffer)) {
@@ -11272,7 +11740,7 @@ index 00d4efc..d43e566 100644
           if (result != VK_SUCCESS)
              return result;
  
-@@ -9810,6 +11001,20 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9810,6 +11002,20 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           MIN2(primary_sub_cmd->gfx.max_tiles_in_flight,
                sec_sub_cmd->gfx.max_tiles_in_flight);
  
@@ -11293,7 +11761,7 @@ index 00d4efc..d43e566 100644
        /* Pass loaded depth/stencil usage from secondary command buffer. */
        if (sec_sub_cmd->gfx.depth_usage == PVR_DEPTH_STENCIL_USAGE_NEEDED)
           primary_sub_cmd->gfx.depth_usage = PVR_DEPTH_STENCIL_USAGE_NEEDED;
-@@ -9824,25 +11029,32 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9824,25 +11030,32 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
        if (sec_sub_cmd->gfx.modifies_stencil)
           primary_sub_cmd->gfx.modifies_stencil = true;
  
@@ -11339,7 +11807,7 @@ index 00d4efc..d43e566 100644
           result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
                                                      PVR_SUB_CMD_TYPE_GRAPHICS);
           if (result != VK_SUCCESS)
-@@ -9853,8 +11065,8 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9853,8 +11066,8 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
           /* Use existing render setup, but load color attachments from HW
            * Background object.
            */
@@ -11350,7 +11818,7 @@ index 00d4efc..d43e566 100644
           primary_sub_cmd->gfx.empty_cmd = false;
        }
  
-@@ -10246,10 +11458,9 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
+@@ -10246,10 +11459,9 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
     if (result != VK_SUCCESS)
        return result;
  
@@ -11364,7 +11832,7 @@ index 00d4efc..d43e566 100644
  
     /* Use existing render setup, but load color attachments from HW BGOBJ */
     cmd_buffer->state.current_sub_cmd->gfx.barrier_load = true;
-@@ -10258,7 +11469,6 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
+@@ -10258,7 +11470,6 @@ PVR_PER_ARCH(cmd_buffer_insert_mid_frag_barrier_event)(struct pvr_cmd_buffer *cm
  
     cmd_buffer->state.current_sub_cmd->is_dynamic_render =
        prev_sub_cmd->is_dynamic_render;
@@ -11372,7 +11840,7 @@ index 00d4efc..d43e566 100644
  
     return VK_SUCCESS;
  }
-@@ -10321,6 +11531,15 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+@@ -10321,6 +11532,15 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
        state->barriers_needed[stage] &= ~src_stage_mask;
     }
  
@@ -11388,7 +11856,7 @@ index 00d4efc..d43e566 100644
     if (src_stage_mask == 0 || dst_stage_mask == 0) {
        is_barrier_needed = false;
     } else if (src_stage_mask == PVR_PIPELINE_STAGE_GEOM_BIT &&
-@@ -10453,7 +11672,7 @@ void PVR_PER_ARCH(CmdSetEvent2)(VkCommandBuffer commandBuffer,
+@@ -10453,7 +11673,7 @@ void PVR_PER_ARCH(CmdSetEvent2)(VkCommandBuffer commandBuffer,
        .type = PVR_EVENT_TYPE_SET,
        .set_reset = {
           .event = event,
@@ -11397,7 +11865,7 @@ index 00d4efc..d43e566 100644
        },
     };
  
-@@ -10506,6 +11725,7 @@ void PVR_PER_ARCH(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
+@@ -10506,6 +11726,7 @@ void PVR_PER_ARCH(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
           mask |= info->pImageMemoryBarriers[j].dstStageMask;
  
        stage_masks[i] = pvr_stage_mask_dst(mask);
@@ -11945,7 +12413,7 @@ index ce27d59..cbab596 100644
     vk_free(&device->vk.alloc, device);
  }
 diff --git a/src/imagination/vulkan/pvr_arch_formats.c b/src/imagination/vulkan/pvr_arch_formats.c
-index e458101..b0050de 100644
+index e458101..863f984 100644
 --- a/src/imagination/vulkan/pvr_arch_formats.c
 +++ b/src/imagination/vulkan/pvr_arch_formats.c
 @@ -90,16 +90,21 @@ static const struct pvr_format pvr_format_table[] = {
@@ -11995,7 +12463,42 @@ index e458101..b0050de 100644
     FORMAT(R16G16B16A16_UINT,   U16U16U16U16, VTRI),
     FORMAT(R16G16B16A16_SINT,   S16S16S16S16, VTRI),
     FORMAT(R16G16B16A16_FLOAT,  F16F16F16F16, VTRI),
-@@ -200,16 +211,21 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
+@@ -167,6 +178,34 @@ static const struct pvr_format pvr_format_table[] = {
+    FORMAT_COMPRESSED(ETC2_R11_SNORM, EAC_R11_SIGNED),
+    FORMAT_COMPRESSED(ETC2_RG11_UNORM, EAC_RG11_UNSIGNED),
+    FORMAT_COMPRESSED(ETC2_RG11_SNORM, EAC_RG11_SIGNED),
++   FORMAT_COMPRESSED(ASTC_4x4, ASTC_4X4),
++   FORMAT_COMPRESSED(ASTC_4x4_SRGB, ASTC_4X4),
++   FORMAT_COMPRESSED(ASTC_5x4, ASTC_5X4),
++   FORMAT_COMPRESSED(ASTC_5x4_SRGB, ASTC_5X4),
++   FORMAT_COMPRESSED(ASTC_5x5, ASTC_5X5),
++   FORMAT_COMPRESSED(ASTC_5x5_SRGB, ASTC_5X5),
++   FORMAT_COMPRESSED(ASTC_6x5, ASTC_6X5),
++   FORMAT_COMPRESSED(ASTC_6x5_SRGB, ASTC_6X5),
++   FORMAT_COMPRESSED(ASTC_6x6, ASTC_6X6),
++   FORMAT_COMPRESSED(ASTC_6x6_SRGB, ASTC_6X6),
++   FORMAT_COMPRESSED(ASTC_8x5, ASTC_8X5),
++   FORMAT_COMPRESSED(ASTC_8x5_SRGB, ASTC_8X5),
++   FORMAT_COMPRESSED(ASTC_8x6, ASTC_8X6),
++   FORMAT_COMPRESSED(ASTC_8x6_SRGB, ASTC_8X6),
++   FORMAT_COMPRESSED(ASTC_8x8, ASTC_8X8),
++   FORMAT_COMPRESSED(ASTC_8x8_SRGB, ASTC_8X8),
++   FORMAT_COMPRESSED(ASTC_10x5, ASTC_10X5),
++   FORMAT_COMPRESSED(ASTC_10x5_SRGB, ASTC_10X5),
++   FORMAT_COMPRESSED(ASTC_10x6, ASTC_10X6),
++   FORMAT_COMPRESSED(ASTC_10x6_SRGB, ASTC_10X6),
++   FORMAT_COMPRESSED(ASTC_10x8, ASTC_10X8),
++   FORMAT_COMPRESSED(ASTC_10x8_SRGB, ASTC_10X8),
++   FORMAT_COMPRESSED(ASTC_10x10, ASTC_10X10),
++   FORMAT_COMPRESSED(ASTC_10x10_SRGB, ASTC_10X10),
++   FORMAT_COMPRESSED(ASTC_12x10, ASTC_12X10),
++   FORMAT_COMPRESSED(ASTC_12x10_SRGB, ASTC_12X10),
++   FORMAT_COMPRESSED(ASTC_12x12, ASTC_12X12),
++   FORMAT_COMPRESSED(ASTC_12x12_SRGB, ASTC_12X12),
+    FORMAT_YCBCR(G8_B8R8_420_UNORM, YVU420_2PLANE),
+    FORMAT_YCBCR(G8_B8_R8_420_UNORM, YUV420_3PLANE),
+ };
+@@ -200,16 +239,21 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
     FORMAT(B5G5R5A1_UNORM, A1R5G5B5, U8),
     FORMAT(R8_UNORM, U8, U8),
     FORMAT(R8_SNORM, S8, S8),
@@ -12017,7 +12520,7 @@ index e458101..b0050de 100644
     FORMAT(R8G8B8A8_UINT, U8U8U8U8, UINT8),
     FORMAT(R8G8B8A8_SINT, S8S8S8S8, SINT8),
     FORMAT(R8G8B8A8_SRGB, U8U8U8U8, F16),
-@@ -230,11 +246,15 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
+@@ -230,11 +274,15 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
     FORMAT(R10G10B10A2_UINT, U32, U1010102),
     FORMAT(R16_UNORM, U16, U16),
     FORMAT(R16_SNORM, S16, S16),
@@ -12033,7 +12536,7 @@ index e458101..b0050de 100644
     FORMAT(R16G16_UINT, U16U16, UINT16),
     FORMAT(R16G16_SINT, S16S16, SINT16),
     FORMAT(R16G16_FLOAT, F16F16, F16),
-@@ -243,6 +263,8 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
+@@ -243,6 +291,8 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
     FORMAT(R16G16B16_SINT, S16S16S16, SINT16),
     FORMAT(R16G16B16A16_UNORM, U16U16U16U16, U16),
     FORMAT(R16G16B16A16_SNORM, S16S16S16S16, S16),
@@ -12078,7 +12581,7 @@ index 64391e7..61fb085 100644
     if (result != VK_SUCCESS) {
        pvr_free_render(ctx);
 diff --git a/src/imagination/vulkan/pvr_arch_image.c b/src/imagination/vulkan/pvr_arch_image.c
-index 196a956..752413b 100644
+index 196a956..0ff8b33 100644
 --- a/src/imagination/vulkan/pvr_arch_image.c
 +++ b/src/imagination/vulkan/pvr_arch_image.c
 @@ -120,6 +120,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
@@ -12089,6 +12592,21 @@ index 196a956..752413b 100644
  
     info.format = pCreateInfo->format;
     info.layer_size = plane->layer_size;
+@@ -127,6 +128,14 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
+    if (image->vk.create_flags & VK_IMAGE_CREATE_2D_VIEW_COMPATIBLE_BIT_EXT) {
+       info.offset = 0;
+       info.z_slice = iview->vk.base_array_layer;
++   } else if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
++              iview->vk.view_type != VK_IMAGE_VIEW_TYPE_3D) {
++      /* The slices of a 3D image are interleaved, so they're selected with the
++       * coordinates and don't have an address of their own. The load op of an
++       * attachment reads through such a view.
++       */
++      info.offset = plane->offset;
++      info.z_slice = iview->vk.base_array_layer;
+    } else if (image->vk.image_type == VK_IMAGE_TYPE_3D
+               && device->vk.enabled_features.imageSlicedViewOf3D
+               && image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
 diff --git a/src/imagination/vulkan/pvr_arch_job_common.c b/src/imagination/vulkan/pvr_arch_job_common.c
 index f420deb..e624e2f 100644
 --- a/src/imagination/vulkan/pvr_arch_job_common.c
@@ -12235,7 +12753,7 @@ index 5b71bf4..d0e736a 100644
  
        /* For integer depth formats we'll convert the specified floating point
 diff --git a/src/imagination/vulkan/pvr_arch_job_transfer.c b/src/imagination/vulkan/pvr_arch_job_transfer.c
-index 7a36ea9..b26bc9f 100644
+index 7a36ea9..e2bff5f 100644
 --- a/src/imagination/vulkan/pvr_arch_job_transfer.c
 +++ b/src/imagination/vulkan/pvr_arch_job_transfer.c
 @@ -735,6 +735,7 @@ pvr_pbe_setup_codegen_defaults(const struct pvr_device_info *dev_info,
@@ -12275,7 +12793,49 @@ index 7a36ea9..b26bc9f 100644
     return VK_SUCCESS;
  }
  
-@@ -5415,6 +5421,27 @@ static VkResult pvr_reroute_to_clip(struct pvr_transfer_ctx *ctx,
+@@ -3008,6 +3014,7 @@ pvr_pds_coeff_task(struct pvr_transfer_ctx *ctx,
+ 
+ static void pvr_tsp_floats(const struct pvr_device_info *dev_info,
+                            VkRect2D *rect,
++                           const float nudge[2U],
+                            const float recips[3U],
+                            bool custom_filter,
+                            bool z_present,
+@@ -3020,7 +3027,7 @@ static void pvr_tsp_floats(const struct pvr_device_info *dev_info,
+ #define V1 3U
+ 
+    const uint32_t indices[8U] = { U0, V0, U0, V1, U1, V1, U1, V0 };
+-   float delta[2U] = { 0.0f, 0.0f };
++   float delta[2U] = { nudge[0U], nudge[1U] };
+    int32_t non_normalized[4U];
+    uint32_t src_flipped[2U];
+    uint32_t normalized[4U];
+@@ -3122,9 +3129,24 @@ pvr_isp_prim_block_tsp_vertex_block(const struct pvr_device_info *dev_info,
+       float z_pos = (src->filter < PVR_FILTER_LINEAR)
+                        ? floor(src->surface.z_position) + 0.5f
+                        : src->surface.z_position;
++      const VkRect2D *dst_rect = &mappings[i].dst_rect;
++      float nudge[2U] = { 0.0f, 0.0f };
++
++      /* With a scaled blit, samples can be right between two texels. The
++       * iterated coordinates aren't exact, so the filter would pick either of
++       * them, depending on the pixel. All other samples are at least 1 / (2 *
++       * the destination size) away from the edge of a texel; half of that only
++       * decides the ties, in the same way as with exact coordinates.
++       */
++      if (src->filter < PVR_FILTER_LINEAR && !custom_filter &&
++          dst_rect->extent.width && dst_rect->extent.height) {
++         nudge[X] = 0.25f / (float)abs((int32_t)dst_rect->extent.width);
++         nudge[Y] = 0.25f / (float)abs((int32_t)dst_rect->extent.height);
++      }
+ 
+       pvr_tsp_floats(dev_info,
+                      &mappings[i].src_rect,
++                     nudge,
+                      recips,
+                      custom_filter,
+                      z_present,
+@@ -5415,6 +5437,27 @@ static VkResult pvr_reroute_to_clip(struct pvr_transfer_ctx *ctx,
     clip_transfer_cmd = *transfer_cmd;
     clip_transfer_cmd.flags |= PVR_TRANSFER_CMD_FLAGS_FAST2D;
  
@@ -12303,7 +12863,7 @@ index 7a36ea9..b26bc9f 100644
     if (transfer_cmd->source_count <= 1U) {
        if (dst_rect)
           clip_transfer_cmd.scissor = *dst_rect;
-@@ -5429,6 +5456,35 @@ static VkResult pvr_reroute_to_clip(struct pvr_transfer_ctx *ctx,
+@@ -5429,6 +5472,35 @@ static VkResult pvr_reroute_to_clip(struct pvr_transfer_ctx *ctx,
     return vk_error(ctx->device, VK_ERROR_FORMAT_NOT_SUPPORTED);
  }
  
@@ -12339,7 +12899,7 @@ index 7a36ea9..b26bc9f 100644
  static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
                                   struct pvr_transfer_cmd *transfer_cmd,
                                   struct pvr_transfer_prep_data *prep_data,
-@@ -5499,6 +5555,14 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
+@@ -5499,6 +5571,14 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
              }
           }
  
@@ -12354,7 +12914,7 @@ index 7a36ea9..b26bc9f 100644
           int_cmd.dst.vk_format = int_cmd.sources[0].surface.vk_format;
        }
     }
-@@ -5569,6 +5633,37 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
+@@ -5569,6 +5649,37 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
        }
     }
  
@@ -14894,7 +15454,7 @@ index 8233913..f9eb982 100644
     }
  
 diff --git a/src/imagination/vulkan/pvr_arch_xfb.c b/src/imagination/vulkan/pvr_arch_xfb.c
-index a4a1f64..84a0a3d 100644
+index a4a1f64..a0a32ad 100644
 --- a/src/imagination/vulkan/pvr_arch_xfb.c
 +++ b/src/imagination/vulkan/pvr_arch_xfb.c
 @@ -262,6 +262,7 @@ static VkResult pvr_xfb_end(struct pvr_cmd_buffer *cmd_buffer)
@@ -14947,7 +15507,33 @@ index a4a1f64..84a0a3d 100644
     vk_free(&cmd_buffer->device->vk.alloc, init_input.data.counter_buffers_addr);
     vk_free(&cmd_buffer->device->vk.alloc, init_input.data.varying_info_arr);
     vk_free(&cmd_buffer->device->vk.alloc, init_input.data.buffer_info);
-@@ -819,12 +823,9 @@ void PVR_PER_ARCH(CmdBindTransformFeedbackBuffersEXT)(
+@@ -758,6 +762,25 @@ static VkResult pvr_xfb_start(struct pvr_cmd_buffer *cmd_buffer)
+    return VK_SUCCESS;
+ }
+ 
++/* Makes sure that programs get emitted into the job of the draws. */
++static VkResult pvr_xfb_enter_graphics(struct pvr_cmd_buffer *cmd_buffer)
++{
++   const struct pvr_render_pass_info *const info =
++      &cmd_buffer->state.render_pass_info;
++
++   /* Secondaries that continue a render pass are inside one throughout. */
++   const bool continues =
++      cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
++      (cmd_buffer->usage_flags &
++       VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT);
++
++   if (!info->pass && !info->dynamic_render && !continues)
++      return VK_SUCCESS;
++
++   return pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
++                                            PVR_SUB_CMD_TYPE_GRAPHICS);
++}
++
+ VkResult PVR_PER_ARCH(validate_xfb_state)(struct pvr_cmd_buffer *cmd_buffer)
+ {
+    struct pvr_cmd_buffer_xfb_state *xfb_state = &cmd_buffer->state.xfb_state;
+@@ -819,12 +842,9 @@ void PVR_PER_ARCH(CmdBindTransformFeedbackBuffersEXT)(
     for (uint32_t i = 0; i < ARRAY_SIZE(xfb_state->bindings); i++) {
        struct pvr_xfb_binding *binding = &xfb_state->bindings[i];
  
@@ -14962,18 +15548,79 @@ index a4a1f64..84a0a3d 100644
  
        unsigned j = i - firstBinding;
        VK_FROM_HANDLE(pvr_buffer, buffer, pBuffers[j]);
-@@ -950,10 +951,6 @@ void PVR_PER_ARCH(CmdEndTransformFeedbackEXT)(
-       assert(result == VK_SUCCESS);
+@@ -885,7 +905,10 @@ void PVR_PER_ARCH(CmdBeginTransformFeedbackEXT)(
+       xfb_state->output_primitive_vertex_count =
+          pvr_get_output_primitive_vertex_count(
+             cmd_buffer->vk.dynamic_graphics_state.ia.primitive_topology);
+-      pvr_xfb_start(cmd_buffer);
++
++      /* See CmdEndTransformFeedbackEXT(). */
++      if (pvr_xfb_enter_graphics(cmd_buffer) == VK_SUCCESS)
++         pvr_xfb_start(cmd_buffer);
+    }
+ }
  
-       if (prev_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
+@@ -899,7 +922,6 @@ void PVR_PER_ARCH(CmdEndTransformFeedbackEXT)(
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    struct pvr_cmd_buffer_xfb_state *xfb_state = &state->xfb_state;
+-   struct pvr_sub_cmd *prev_sub_cmd = NULL;
+    VkResult result;
+ 
+    PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+@@ -930,40 +952,19 @@ void PVR_PER_ARCH(CmdEndTransformFeedbackEXT)(
+ 
+    xfb_state->is_active = false;
+ 
+-   if (cmd_buffer->state.current_sub_cmd) {
+-      if (cmd_buffer->state.current_sub_cmd->type ==
+-          PVR_SUB_CMD_TYPE_GRAPHICS) {
+-         /* Kick render. */
+-         cmd_buffer->state.current_sub_cmd->gfx.barrier_store = true;
+-      }
+-
+-      prev_sub_cmd = cmd_buffer->state.current_sub_cmd;
+-
+-      result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+-      if (result != VK_SUCCESS)
+-         return;
+-   }
++   if (!state->gfx_pipeline->shader_state.xfb_shader_state.varying_count)
++      return;
+ 
+-   if (prev_sub_cmd) {
+-      result =
+-         pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, prev_sub_cmd->type);
+-      assert(result == VK_SUCCESS);
+-
+-      if (prev_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
 -         cmd_buffer->state.current_sub_cmd->gfx.dr_info =
 -            prev_sub_cmd->gfx.dr_info;
 -         prev_sub_cmd->gfx.dr_info = NULL;
 -
-          /* Use existing render setup, but load color attachments from HW
-           * BGOBJ.
-           */
-@@ -996,12 +993,13 @@ pvr_xfb_query_begin_program_generate(struct pvr_cmd_buffer *cmd_buffer,
+-         /* Use existing render setup, but load color attachments from HW
+-          * BGOBJ.
+-          */
+-         cmd_buffer->state.current_sub_cmd->gfx.barrier_load = true;
+-         cmd_buffer->state.current_sub_cmd->gfx.barrier_store = false;
+-      }
+-   }
++   /* The amount written is kept in persistent temporaries, which don't outlive
++    * the geometry job: the jobs of another context that uses transform feedback
++    * overwrite them. So this has to be part of the job with the draws. It
++    * splits the render afterwards.
++    */
++   result = pvr_xfb_enter_graphics(cmd_buffer);
++   if (result != VK_SUCCESS)
++      return;
+ 
+-   if (state->gfx_pipeline->shader_state.xfb_shader_state.varying_count)
+-      pvr_xfb_end(cmd_buffer);
++   pvr_xfb_end(cmd_buffer);
+ }
+ 
+ static void
+@@ -996,12 +997,13 @@ pvr_xfb_query_begin_program_generate(struct pvr_cmd_buffer *cmd_buffer,
     const struct pvr_device_info *dev_info =
        &cmd_buffer->device->pdevice->dev_info;
     const uint32_t cache_line_size = pvr_get_slc_cache_line_size(dev_info);
@@ -14988,7 +15635,7 @@ index a4a1f64..84a0a3d 100644
     *query_program = pdsc_precomp_xfb_query_begin_variant(NULL, 0);
     pdsc_finalize_program(*query_program);
  
-@@ -1055,6 +1053,7 @@ pvr_xfb_query_begin_program_generate(struct pvr_cmd_buffer *cmd_buffer,
+@@ -1055,6 +1057,7 @@ pvr_xfb_query_begin_program_generate(struct pvr_cmd_buffer *cmd_buffer,
        ROGUE_TA_STATE_STREAM_OUT1_PDS_DATA_SIZE_UNIT_SIZE,
        cache_line_size,
        &pds_query_upload->pds_program);
@@ -14996,7 +15643,7 @@ index a4a1f64..84a0a3d 100644
     if (result != VK_SUCCESS) {
        pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
        return false;
-@@ -1074,12 +1073,13 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
+@@ -1074,12 +1077,13 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
     const struct pvr_device_info *dev_info =
        &cmd_buffer->device->pdevice->dev_info;
     const uint32_t cache_line_size = pvr_get_slc_cache_line_size(dev_info);
@@ -15011,7 +15658,7 @@ index a4a1f64..84a0a3d 100644
     *query_program = pdsc_precomp_xfb_query_end_variant(NULL, 0);
     pdsc_finalize_program(*query_program);
  
-@@ -1155,6 +1155,7 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
+@@ -1155,6 +1159,7 @@ pvr_xfb_query_store_program_generate(struct pvr_cmd_buffer *cmd_buffer,
        ROGUE_TA_STATE_STREAM_OUT1_PDS_DATA_SIZE_UNIT_SIZE,
        cache_line_size,
        &pds_query_upload->pds_program);
@@ -15967,7 +16614,7 @@ index 69496eb..1fb41d2 100644
     bool multiview_enabled;
  
 diff --git a/src/imagination/vulkan/pvr_image.c b/src/imagination/vulkan/pvr_image.c
-index b214d05..ff378a8 100644
+index b214d05..095d25a 100644
 --- a/src/imagination/vulkan/pvr_image.c
 +++ b/src/imagination/vulkan/pvr_image.c
 @@ -30,6 +30,7 @@
@@ -15978,7 +16625,28 @@ index b214d05..ff378a8 100644
  #include "pvr_device.h"
  #include "pvr_device_info.h"
  #include "pvr_entrypoints.h"
-@@ -198,12 +199,107 @@ static void pvr_image_plane_setup_mip_levels(struct pvr_image *image, uint8_t i)
+@@ -149,6 +150,20 @@ static void pvr_image_plane_setup_mip_levels(struct pvr_image *image, uint8_t i)
+    VkExtent3D extent =
+       vk_image_extent_to_elements(&image->vk, plane->physical_extent);
+ 
++   /* Twiddling needs a power of two of blocks, and the hardware rounds up the
++    * number of blocks, not of texels. That's not the same for ASTC, with its
++    * blocks of e.g. 5x5 texels: 65 texels are 13 blocks, so 16, while 128
++    * texels would be 26 blocks, so 32.
++    */
++   if (vk_format_is_compressed(plane_format) &&
++       image->memlayout != PVR_MEMLAYOUT_LINEAR) {
++      const VkExtent3D blocks =
++         vk_image_extent_to_elements(&image->vk, image->vk.extent);
++
++      extent.width = util_next_power_of_two(blocks.width);
++      extent.height = util_next_power_of_two(blocks.height);
++   }
++
+    assert(image->vk.mip_levels <= ARRAY_SIZE(plane->mip_levels));
+ 
+    plane->layer_size = 0;
+@@ -198,12 +213,107 @@ static void pvr_image_plane_setup_mip_levels(struct pvr_image *image, uint8_t i)
     plane->size = plane->layer_size * image->vk.array_layers;
  }
  
@@ -16086,7 +16754,7 @@ index b214d05..ff378a8 100644
        offset = align(offset, image->alignment);
        image->planes[plane].offset = offset;
        offset += image->planes[plane].size;
-@@ -319,6 +415,9 @@ void pvr_image_init(struct pvr_device *device,
+@@ -319,6 +429,9 @@ void pvr_image_init(struct pvr_device *device,
  
     pvr_image_init_memlayout(image);
     pvr_image_init_physical_extent(image, pCreateInfo, pbe_stride_align);
@@ -16096,7 +16764,7 @@ index b214d05..ff378a8 100644
     pvr_image_setup_mip_levels(image);
  }
  
-@@ -419,6 +518,7 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
+@@ -419,6 +532,7 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
  
           return result;
        }
@@ -16104,7 +16772,7 @@ index b214d05..ff378a8 100644
        pvr_address_binding_report(device,
                                   &image->vk.base,
                                   image->vma->dev_addr.addr,
-@@ -489,3 +589,11 @@ static unsigned get_pbe_stride_align(const struct pvr_device_info *dev_info)
+@@ -489,3 +603,11 @@ static unsigned get_pbe_stride_align(const struct pvr_device_info *dev_info)
               ? 1
               : ROGUE_PBESTATE_REG_WORD0_LINESTRIDE_UNIT_SIZE;
  }
@@ -16185,7 +16853,7 @@ index 1b52787..33758be 100644
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
 diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
-index 1f46792..6725def 100644
+index 1f46792..9fc3361 100644
 --- a/src/imagination/vulkan/pvr_physical_device.c
 +++ b/src/imagination/vulkan/pvr_physical_device.c
 @@ -34,6 +34,7 @@
@@ -16206,6 +16874,15 @@ index 1f46792..6725def 100644
        .EXT_private_data = true,
        .EXT_provoking_vertex = true,
        .EXT_queue_family_foreign = true,
+@@ -280,7 +283,7 @@ static void pvr_physical_device_get_supported_features(
+       .multiViewport = false,
+       .samplerAnisotropy = true,
+       .textureCompressionETC2 = true,
+-      .textureCompressionASTC_LDR = false,
++      .textureCompressionASTC_LDR = PVR_HAS_FEATURE(dev_info, astc),
+       .textureCompressionBC = false,
+       .occlusionQueryPrecise = true,
+       .pipelineStatisticsQuery = false,
 @@ -502,6 +505,12 @@ static void pvr_physical_device_get_supported_features(
        /* Vulkan 1.3 / VK_EXT_private_data */
        .privateData = true,
@@ -17900,6 +18577,817 @@ index 5fd7f3d..dc38c61 100644
  VkResult pvr_srv_winsys_buffer_unmap(struct pvr_winsys_bo *bo, bool reserve);
  
  VkResult pvr_srv_heap_alloc_carveout(struct pvr_winsys_heap *heap,
+diff --git a/src/mesa/meson.build b/src/mesa/meson.build
+index a5a828d..cbf060d 100644
+--- a/src/mesa/meson.build
++++ b/src/mesa/meson.build
+@@ -353,6 +353,8 @@ files_libmesa = files(
+   'state_tracker/st_shader_cache.h',
+   'state_tracker/st_texcompress_compute.c',
+   'state_tracker/st_texcompress_compute.h',
++  'state_tracker/st_texcompress_s3tc_astc.c',
++  'state_tracker/st_texcompress_s3tc_astc.h',
+   'state_tracker/st_texture.c',
+   'state_tracker/st_texture.h',
+   'state_tracker/st_util.h',
+diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
+index b7e593c..f6c4f1d 100644
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -63,6 +63,7 @@
+ #include "state_tracker/st_cb_texture.h"
+ #include "state_tracker/st_format.h"
+ #include "state_tracker/st_pbo.h"
++#include "state_tracker/st_texcompress_s3tc_astc.h"
+ #include "state_tracker/st_texture.h"
+ #include "state_tracker/st_gen_mipmap.h"
+ #include "state_tracker/st_atom.h"
+@@ -757,7 +758,15 @@ st_UnmapTextureImage(struct gl_context *ctx,
+ 
+          assert(z == transfer->box.z);
+ 
+-         if (_mesa_is_format_astc_2d(texImage->pt->format)) {
++         if (_mesa_is_format_s3tc(texImage->TexFormat) &&
++             _mesa_is_format_astc_2d(texImage->pt->format)) {
++            st_transcode_s3tc_to_astc_4x4(map, transfer->stride,
++                                          itransfer->temp_data,
++                                          itransfer->temp_stride,
++                                          transfer->box.width,
++                                          transfer->box.height,
++                                          texImage->TexFormat);
++         } else if (_mesa_is_format_astc_2d(texImage->pt->format)) {
+             assert(st->screen->caps.astc_void_extents_need_denorm_flush);
+             upload_astc_slice_with_flushed_void_extents(map, transfer->stride,
+                                                         itransfer->temp_data,
+@@ -1146,7 +1155,8 @@ guess_and_alloc_texture(struct st_context *st,
+       lastLevel = 0;
+    }
+ 
+-   fmt = st_mesa_format_to_pipe_format(st, stImage->TexFormat);
++   fmt = st_mesa_format_to_pipe_format_for_target(st, stImage->TexFormat,
++                                                  stObj->Target);
+ 
+    bindings = default_bindings(st, fmt);
+ 
+@@ -1251,7 +1261,8 @@ st_AllocTextureImageBuffer(struct gl_context *ctx,
+        * level.
+        */
+       enum pipe_format format =
+-         st_mesa_format_to_pipe_format(st, texImage->TexFormat);
++         st_mesa_format_to_pipe_format_for_target(st, texImage->TexFormat,
++                                                  texImage->TexObject->Target);
+       GLuint bindings = default_bindings(st, format);
+       unsigned ptWidth, ptHeight;
+       uint16_t ptDepth, ptLayers;
+@@ -3233,7 +3244,8 @@ st_finalize_texture(struct gl_context *ctx,
+ 
+    /* Find gallium format for the Mesa texture */
+    firstImageFormat =
+-      st_mesa_format_to_pipe_format(st, firstImage->TexFormat);
++      st_mesa_format_to_pipe_format_for_target(st, firstImage->TexFormat,
++                                               tObj->Target);
+ 
+    /* Find size of level=0 Gallium mipmap image, plus number of texture layers */
+    {
+@@ -3498,7 +3510,8 @@ st_texture_storage(struct gl_context *ctx,
+ 
+    texObj->lastLevel = levels - 1;
+ 
+-   fmt = st_mesa_format_to_pipe_format(st, texImage->TexFormat);
++   fmt = st_mesa_format_to_pipe_format_for_target(st, texImage->TexFormat,
++                                                  texImage->TexObject->Target);
+ 
+    bindings = default_bindings(st, fmt);
+ 
+@@ -3649,7 +3662,7 @@ st_TestProxyTexImage(struct gl_context *ctx, GLenum target,
+       memset(&pt, 0, sizeof(pt));
+ 
+       pt.target = gl_target_to_pipe(target);
+-      pt.format = st_mesa_format_to_pipe_format(st, format);
++      pt.format = st_mesa_format_to_pipe_format_for_target(st, format, target);
+       pt.nr_samples = numSamples;
+       pt.nr_storage_samples = numSamples;
+ 
+diff --git a/src/mesa/state_tracker/st_context.c b/src/mesa/state_tracker/st_context.c
+index bc885ba..22a8a3f 100644
+--- a/src/mesa/state_tracker/st_context.c
++++ b/src/mesa/state_tracker/st_context.c
+@@ -598,6 +598,9 @@ st_create_context_priv(struct gl_context *ctx, struct pipe_context *pipe,
+    st->has_s3tc = screen->is_format_supported(screen, PIPE_FORMAT_DXT5_RGBA,
+                                               PIPE_TEXTURE_2D, 0, 0,
+                                               PIPE_BIND_SAMPLER_VIEW);
++   st->transcode_s3tc = !st->has_s3tc && st->has_astc_2d_ldr &&
++                        !screen->caps.astc_void_extents_need_denorm_flush &&
++                        !debug_get_bool_option("MESA_NO_S3TC_TRANSCODE", false);
+    st->has_rgtc = screen->is_format_supported(screen, PIPE_FORMAT_RGTC2_UNORM,
+                                               PIPE_TEXTURE_2D, 0, 0,
+                                               PIPE_BIND_SAMPLER_VIEW);
+diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
+index f24b05c..9bae6bd 100644
+--- a/src/mesa/state_tracker/st_context.h
++++ b/src/mesa/state_tracker/st_context.h
+@@ -148,6 +148,7 @@ struct st_context
+    bool has_etc2;
+    bool transcode_etc;
+    bool transcode_astc;
++   bool transcode_s3tc;
+    bool has_astc_2d_ldr;
+    bool has_astc_5x5_ldr;
+    bool has_s3tc;
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index 7c73828..b79d9f1 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1212,11 +1212,24 @@ void st_init_extensions(struct pipe_screen *screen,
+    init_format_extensions(screen, extensions, texture_mapping,
+                           ARRAY_SIZE(texture_mapping), PIPE_TEXTURE_2D,
+                           PIPE_BIND_SAMPLER_VIEW);
++   /* The mapping only checks 2D textures. Without any support for ASTC, 3D
++    * textures get decompressed like all others.
++    */
++   if (extensions->KHR_texture_compression_astc_ldr &&
++       !screen->is_format_supported(screen, PIPE_FORMAT_ASTC_4x4_SRGB,
++                                    PIPE_TEXTURE_3D, 0, 0,
++                                    PIPE_BIND_SAMPLER_VIEW))
++      extensions->KHR_texture_compression_astc_sliced_3d = GL_FALSE;
++   const bool astc_sliced_3d_unsupported =
++      extensions->KHR_texture_compression_astc_ldr &&
++      !extensions->KHR_texture_compression_astc_sliced_3d;
+    if (options->allow_compressed_fallback)
+       init_format_extensions(screen, extensions,
+                              texture_mapping_compressed_fallback,
+                              ARRAY_SIZE(texture_mapping_compressed_fallback),
+                              PIPE_TEXTURE_2D, PIPE_BIND_SAMPLER_VIEW);
++   if (astc_sliced_3d_unsupported)
++      extensions->KHR_texture_compression_astc_sliced_3d = GL_FALSE;
+    init_format_extensions(screen, extensions, vertex_mapping,
+                           ARRAY_SIZE(vertex_mapping), PIPE_BUFFER,
+                           PIPE_BIND_VERTEX_BUFFER);
+diff --git a/src/mesa/state_tracker/st_format.c b/src/mesa/state_tracker/st_format.c
+index 8388d54..27d12ca 100644
+--- a/src/mesa/state_tracker/st_format.c
++++ b/src/mesa/state_tracker/st_format.c
+@@ -129,6 +129,10 @@ st_mesa_format_to_pipe_format(const struct st_context *st,
+    }
+ 
+    if (_mesa_is_format_s3tc(mesaFormat) && !st->has_s3tc) {
++      if (st->transcode_s3tc)
++         return _mesa_is_format_srgb(mesaFormat) ? PIPE_FORMAT_ASTC_4x4_SRGB :
++                                                   PIPE_FORMAT_ASTC_4x4;
++
+       return _mesa_is_format_srgb(mesaFormat) ? PIPE_FORMAT_R8G8B8A8_SRGB :
+                                                 PIPE_FORMAT_R8G8B8A8_UNORM;
+    }
+@@ -172,6 +176,22 @@ st_mesa_format_to_pipe_format(const struct st_context *st,
+ }
+ 
+ 
++/* The format of a texture's storage, for its target. */
++enum pipe_format
++st_mesa_format_to_pipe_format_for_target(const struct st_context *st,
++                                         mesa_format mesaFormat, GLenum target)
++{
++   /* S3TC is allowed for 3D textures, but the ASTC it's transcoded to isn't. */
++   if (st->transcode_s3tc && target == GL_TEXTURE_3D &&
++       _mesa_is_format_s3tc(mesaFormat)) {
++      return _mesa_is_format_srgb(mesaFormat) ? PIPE_FORMAT_R8G8B8A8_SRGB :
++                                                PIPE_FORMAT_R8G8B8A8_UNORM;
++   }
++
++   return st_mesa_format_to_pipe_format(st, mesaFormat);
++}
++
++
+ /**
+  * Translate Gallium format to Mesa format.
+  */
+diff --git a/src/mesa/state_tracker/st_format.h b/src/mesa/state_tracker/st_format.h
+index 21b1a7b..e4c974f 100644
+--- a/src/mesa/state_tracker/st_format.h
++++ b/src/mesa/state_tracker/st_format.h
+@@ -47,6 +47,10 @@ struct pipe_screen;
+ extern enum pipe_format
+ st_mesa_format_to_pipe_format(const struct st_context *st, mesa_format mesaFormat);
+ 
++extern enum pipe_format
++st_mesa_format_to_pipe_format_for_target(const struct st_context *st,
++                                         mesa_format mesaFormat, GLenum target);
++
+ extern mesa_format
+ st_pipe_format_to_mesa_format(enum pipe_format pipeFormat);
+ 
+diff --git a/src/mesa/state_tracker/st_texcompress_s3tc_astc.c b/src/mesa/state_tracker/st_texcompress_s3tc_astc.c
+new file mode 100644
+index 0000000..1523a73
+--- /dev/null
++++ b/src/mesa/state_tracker/st_texcompress_s3tc_astc.c
+@@ -0,0 +1,559 @@
++/*
++ * Copyright © 2026 Anıl Mihalovsky
++ * SPDX-License-Identifier: MPL-2.0
++ */
++
++/* Transcodes S3TC (DXT1, DXT3, DXT5) into ASTC 4x4, for hardware which only has the latter.
++ *
++ * Both use blocks of 4x4 texels with two endpoints per block, and ASTC can store the endpoints of S3TC
++ * and weights of 0, 1/3, 2/3 and 1 as they are. There's hence no search for good endpoints:
++ *
++ *  - Blocks of 4 opaque colors keep their endpoints. The weights are 21/64 and 43/64, not 1/3 and 2/3,
++ *    which is less than 1.4/255 off.
++ *  - The same goes for blocks of 3 colors, with a weight of 1/2.
++ *  - Transparent texels of DXT1 are black. Here, they get the nearest color of the block, but keep an
++ *    alpha of 0.
++ *  - Opaque black as the 4th color of a DXT1 block is an approximation.
++ *  - With an alpha that varies, there's only space for 4 instead of 8 alpha values and for endpoints
++ *    with 48 levels, unless the color is the same in the whole block.
++ *
++ * The names are those of the ASTC specification.
++ */
++
++#include "st_texcompress_s3tc_astc.h"
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "main/texcompress.h"
++#include "util/bitscan.h"
++#include "util/macros.h"
++#include "util/u_call_once.h"
++#include "util/u_math.h"
++
++/* 4x4 weights, for each range of them. */
++#define BLOCK_MODE_QUANT_3 0x051
++#define BLOCK_MODE_QUANT_4 0x042
++#define BLOCK_MODE_QUANT_8 0x053
++#define BLOCK_MODE_DUAL_PLANE BITFIELD_BIT(10)
++
++#define CEM_LDR_RGB_DIRECT 8
++#define CEM_LDR_RGBA_DIRECT 12
++
++#define ENDPOINTS_OFFSET 17
++
++struct astc_bits {
++   uint64_t v[2];
++};
++
++static inline void
++put_bits(struct astc_bits *bits, unsigned offset, unsigned count, uint64_t value)
++{
++   assert(offset + count <= 128 && count < 64);
++   assert(!(value >> count));
++
++   if (offset < 64) {
++      bits->v[0] |= value << offset;
++      if (offset + count > 64)
++         bits->v[1] |= value >> (64 - offset);
++   } else {
++      bits->v[1] |= value << (offset - 64);
++   }
++}
++
++static inline uint64_t
++bitreverse64(uint64_t v)
++{
++   return (uint64_t)util_bitreverse(v) << 32 | util_bitreverse(v >> 32);
++}
++
++/* Quantization of the endpoints: a trit and some bits for each of them. */
++struct endpoint_quant {
++   unsigned bits;
++   uint8_t from_unorm[256];
++   uint8_t to_unorm[256];
++};
++
++static struct {
++   uint8_t trits[3 * 3 * 3 * 3 * 3];
++   struct endpoint_quant quant_48;
++   struct endpoint_quant quant_192;
++} tables;
++
++static void
++init_trits(void)
++{
++   memset(tables.trits, 0xff, sizeof(tables.trits));
++
++   for (unsigned t = 0; t < 256; t++) {
++      unsigned t0, t1, t2, t3, t4, c;
++
++      if (((t >> 2) & 7) == 7) {
++         c = ((t >> 5) << 2) | (t & 3);
++         t4 = t3 = 2;
++      } else {
++         c = t & 0x1f;
++         if (((t >> 5) & 3) == 3) {
++            t4 = 2;
++            t3 = t >> 7;
++         } else {
++            t4 = t >> 7;
++            t3 = (t >> 5) & 3;
++         }
++      }
++
++      if ((c & 3) == 3) {
++         t2 = 2;
++         t1 = c >> 4;
++         t0 = (((c >> 3) & 1) << 1) | (((c >> 2) & 1) & ~((c >> 3) & 1));
++      } else if (((c >> 2) & 3) == 3) {
++         t2 = 2;
++         t1 = 2;
++         t0 = c & 3;
++      } else {
++         t2 = c >> 4;
++         t1 = (c >> 2) & 3;
++         t0 = (((c >> 1) & 1) << 1) | ((c & 1) & ~((c >> 1) & 1));
++      }
++
++      /* The lowest one has zeroes in the bits that are cut off after the last value. */
++      uint8_t *entry = &tables.trits[t0 + 3 * (t1 + 3 * (t2 + 3 * (t3 + 3 * t4)))];
++      if (*entry == 0xff)
++         *entry = t;
++   }
++}
++
++static void
++init_endpoint_quant(struct endpoint_quant *quant, unsigned bits)
++{
++   const unsigned count = 3 << bits;
++
++   quant->bits = bits;
++
++   for (unsigned i = 0; i < count; i++) {
++      const unsigned a = i & 1 ? 0x1ff : 0;
++      const unsigned d = i >> bits;
++      unsigned b, c;
++
++      if (bits == 4) {
++         /* dcb000dcb */
++         const unsigned dcb = (i >> 1) & 7;
++         b = (dcb << 6) | dcb;
++         c = 22;
++      } else {
++         /* fedcb000f */
++         assert(bits == 6);
++         const unsigned fedcb = (i >> 1) & 0x1f;
++         b = (fedcb << 4) | (fedcb >> 4);
++         c = 5;
++      }
++
++      const unsigned t = (d * c + b) ^ a;
++      quant->to_unorm[i] = (a & 0x80) | (t >> 2);
++   }
++
++   for (unsigned v = 0; v < 256; v++) {
++      unsigned best = 0;
++
++      for (unsigned i = 1; i < count; i++) {
++         if (abs((int)quant->to_unorm[i] - (int)v) <
++             abs((int)quant->to_unorm[best] - (int)v))
++            best = i;
++      }
++
++      quant->from_unorm[v] = best;
++   }
++}
++
++static void
++init_tables(void)
++{
++   init_trits();
++   init_endpoint_quant(&tables.quant_48, 4);
++   init_endpoint_quant(&tables.quant_192, 6);
++}
++
++/* Writes a sequence of values with a trit and some bits each. Returns its size. */
++static unsigned
++put_trits(struct astc_bits *out, unsigned offset, const uint8_t *values,
++          unsigned count, unsigned bits)
++{
++   static const uint8_t trit_offset[] = { 0, 2, 4, 5, 7 };
++   static const uint8_t trit_size[] = { 2, 2, 1, 2, 1 };
++   const unsigned start = offset;
++
++   for (unsigned i = 0; i < count; i += 5) {
++      const unsigned n = MIN2(count - i, 5);
++      unsigned index = 0;
++
++      for (unsigned j = n; j-- > 0;)
++         index = index * 3 + (values[i + j] >> bits);
++
++      const unsigned t = tables.trits[index];
++
++      for (unsigned j = 0; j < n; j++) {
++         put_bits(out, offset, bits, values[i + j] & BITFIELD_MASK(bits));
++         offset += bits;
++         put_bits(out, offset, trit_size[j],
++                  (t >> trit_offset[j]) & BITFIELD_MASK(trit_size[j]));
++         offset += trit_size[j];
++      }
++   }
++
++   return offset - start;
++}
++
++enum weight_quant {
++   WEIGHT_QUANT_3,
++   WEIGHT_QUANT_4,
++   WEIGHT_QUANT_8,
++};
++
++static const unsigned weight_max[] = {
++   [WEIGHT_QUANT_3] = 2,
++   [WEIGHT_QUANT_4] = 3,
++   [WEIGHT_QUANT_8] = 7,
++};
++
++struct block {
++   /* RGBA */
++   uint8_t endpoints[2][4];
++
++   enum weight_quant quant;
++   uint8_t weights[16];
++
++   /* For the alpha, if it has weights of its own. */
++   bool dual_plane;
++   uint8_t alpha_weights[16];
++
++   bool has_alpha;
++};
++
++/* The decoder swaps the endpoints and changes the colors if the second one is darker. */
++static bool
++needs_swap(const uint8_t endpoints[2][4])
++{
++   return endpoints[1][0] + endpoints[1][1] + endpoints[1][2] <
++          endpoints[0][0] + endpoints[0][1] + endpoints[0][2];
++}
++
++static void
++encode_block(uint8_t *dst, const struct block *block)
++{
++   static const uint16_t block_modes[] = {
++      [WEIGHT_QUANT_3] = BLOCK_MODE_QUANT_3,
++      [WEIGHT_QUANT_4] = BLOCK_MODE_QUANT_4,
++      [WEIGHT_QUANT_8] = BLOCK_MODE_QUANT_8,
++   };
++   const unsigned num_channels = block->has_alpha ? 4 : 3;
++   const struct endpoint_quant *quant = NULL;
++   struct astc_bits weights = { 0 };
++   struct astc_bits out = { 0 };
++   uint8_t endpoints[2][4];
++   unsigned bits = 8;
++
++   assert(!block->dual_plane || block->has_alpha);
++   assert(!block->dual_plane || block->quant != WEIGHT_QUANT_8);
++
++   /* The decoder assumes the finest one that there's space for next to the weights. */
++   if (block->dual_plane && block->quant == WEIGHT_QUANT_3)
++      bits = 7;
++   else if (block->dual_plane)
++      quant = &tables.quant_48;
++   else if (block->has_alpha && block->quant == WEIGHT_QUANT_8)
++      quant = &tables.quant_192;
++
++   for (unsigned e = 0; e < 2; e++) {
++      for (unsigned c = 0; c < 4; c++) {
++         const uint8_t v = block->endpoints[e][c];
++
++         if (quant)
++            endpoints[e][c] = quant->to_unorm[quant->from_unorm[v]];
++         else if (bits == 7)
++            endpoints[e][c] = (((v * 127 + 127) / 255) << 1) | (((v * 127 + 127) / 255) >> 6);
++         else
++            endpoints[e][c] = v;
++      }
++   }
++
++   const bool swap = needs_swap(endpoints);
++   uint8_t values[8];
++
++   for (unsigned c = 0; c < num_channels; c++) {
++      for (unsigned e = 0; e < 2; e++) {
++         const uint8_t v = endpoints[e ^ swap][c];
++
++         values[c * 2 + e] = quant ? quant->from_unorm[v] : v >> (8 - bits);
++      }
++   }
++
++   uint8_t weight_values[32];
++   unsigned num_weights = 0;
++
++   for (unsigned i = 0; i < 16; i++) {
++      const unsigned max = weight_max[block->quant];
++
++      weight_values[num_weights++] = swap ? max - block->weights[i] : block->weights[i];
++      if (block->dual_plane) {
++         weight_values[num_weights++] =
++            swap ? max - block->alpha_weights[i] : block->alpha_weights[i];
++      }
++   }
++
++   unsigned weights_size;
++   if (block->quant == WEIGHT_QUANT_3) {
++      weights_size = put_trits(&weights, 0, weight_values, num_weights, 0);
++   } else {
++      const unsigned weight_bits = block->quant == WEIGHT_QUANT_4 ? 2 : 3;
++
++      for (unsigned i = 0; i < num_weights; i++)
++         put_bits(&weights, i * weight_bits, weight_bits, weight_values[i]);
++      weights_size = num_weights * weight_bits;
++   }
++
++   /* The weights start at the end of the block, and go backwards. */
++   out.v[0] = bitreverse64(weights.v[1]);
++   out.v[1] = bitreverse64(weights.v[0]);
++
++   put_bits(&out, 0, 11,
++            block_modes[block->quant] | (block->dual_plane ? BLOCK_MODE_DUAL_PLANE : 0));
++   put_bits(&out, 13, 4, block->has_alpha ? CEM_LDR_RGBA_DIRECT : CEM_LDR_RGB_DIRECT);
++
++   /* The second plane is for the alpha. */
++   if (block->dual_plane)
++      put_bits(&out, 128 - weights_size - 2, 2, 3);
++
++   if (quant) {
++      put_trits(&out, ENDPOINTS_OFFSET, values, num_channels * 2, quant->bits);
++   } else {
++      for (unsigned i = 0; i < num_channels * 2; i++)
++         put_bits(&out, ENDPOINTS_OFFSET + i * bits, bits, values[i]);
++   }
++
++   for (unsigned i = 0; i < 16; i++)
++      dst[i] = out.v[i / 8] >> (i % 8 * 8);
++}
++
++static void
++unpack_565(uint8_t *rgba, uint16_t color)
++{
++   const unsigned r = color >> 11, g = (color >> 5) & 0x3f, b = color & 0x1f;
++
++   rgba[0] = (r << 3) | (r >> 2);
++   rgba[1] = (g << 2) | (g >> 4);
++   rgba[2] = (b << 3) | (b >> 2);
++   rgba[3] = 255;
++}
++
++/* A block with opaque black next to its 3 colors: take the line through two of the four which fits
++ * best.
++ */
++static void
++fit_black(struct block *block, uint32_t indices)
++{
++   uint8_t colors[4][4] = { 0 };
++   unsigned best_error = ~0u;
++
++   memcpy(colors[0], block->endpoints[0], 4);
++   memcpy(colors[1], block->endpoints[1], 4);
++   for (unsigned c = 0; c < 3; c++)
++      colors[2][c] = (colors[0][c] + colors[1][c]) / 2;
++   colors[3][3] = 255;
++
++   block->quant = WEIGHT_QUANT_8;
++
++   unsigned count[4] = { 0 };
++   for (unsigned i = 0; i < 16; i++)
++      count[(indices >> (i * 2)) & 3]++;
++
++   static const uint8_t pairs[][2] = { { 0, 1 }, { 3, 0 }, { 3, 1 }, { 3, 2 } };
++
++   for (unsigned p = 0; p < ARRAY_SIZE(pairs); p++) {
++      const uint8_t *from = colors[pairs[p][0]], *to = colors[pairs[p][1]];
++      uint8_t weights[4];
++      unsigned error = 0;
++
++      for (unsigned i = 0; i < 4; i++) {
++         unsigned index_error = ~0u;
++
++         for (unsigned w = 0; w < 8; w++) {
++            unsigned e = 0;
++
++            for (unsigned c = 0; c < 3; c++) {
++               const int d = (from[c] * (7 - w) + to[c] * w) / 7 - colors[i][c];
++               e += d * d;
++            }
++
++            if (e < index_error) {
++               index_error = e;
++               weights[i] = w;
++            }
++         }
++
++         error += index_error * count[i];
++      }
++
++      if (error < best_error) {
++         best_error = error;
++         memcpy(block->endpoints[0], from, 3);
++         memcpy(block->endpoints[1], to, 3);
++         for (unsigned i = 0; i < 16; i++)
++            block->weights[i] = weights[(indices >> (i * 2)) & 3];
++      }
++   }
++}
++
++static uint32_t
++read_u32(const uint8_t *src)
++{
++   return src[0] | src[1] << 8 | src[2] << 16 | (uint32_t)src[3] << 24;
++}
++
++static void
++transcode_color(struct block *block, const uint8_t *src, bool is_dxt1, bool has_alpha)
++{
++   const uint32_t colors = read_u32(src);
++   const uint32_t indices = read_u32(src + 4);
++   const uint16_t color0 = colors & 0xffff, color1 = colors >> 16;
++
++   unpack_565(block->endpoints[0], color0);
++   unpack_565(block->endpoints[1], color1);
++
++   if (!is_dxt1 || color0 > color1) {
++      static const uint8_t weights[] = { 0, 3, 1, 2 };
++
++      block->quant = WEIGHT_QUANT_4;
++      for (unsigned i = 0; i < 16; i++)
++         block->weights[i] = weights[(indices >> (i * 2)) & 3];
++      return;
++   }
++
++   const bool has_black = indices & (indices >> 1) & 0x55555555;
++
++   if (has_black && !has_alpha) {
++      fit_black(block, indices);
++      return;
++   }
++
++   static const uint8_t weights[] = { 0, 2, 1, 1 };
++
++   block->quant = WEIGHT_QUANT_3;
++   for (unsigned i = 0; i < 16; i++) {
++      const unsigned index = (indices >> (i * 2)) & 3;
++
++      block->weights[i] = weights[index];
++      block->alpha_weights[i] = index == 3 ? 0 : 2;
++   }
++
++   if (has_black) {
++      block->has_alpha = true;
++      block->dual_plane = true;
++      block->endpoints[0][3] = 0;
++      block->endpoints[1][3] = 255;
++   }
++}
++
++static void
++unpack_dxt5_alpha(uint8_t alpha[16], const uint8_t *src)
++{
++   const unsigned a0 = src[0], a1 = src[1];
++   const uint64_t indices = read_u32(src + 2) | (uint64_t)(src[6] | src[7] << 8) << 32;
++   uint8_t values[8] = { a0, a1 };
++
++   if (a0 > a1) {
++      for (unsigned i = 1; i < 7; i++)
++         values[i + 1] = (a0 * (7 - i) + a1 * i) / 7;
++   } else {
++      for (unsigned i = 1; i < 5; i++)
++         values[i + 1] = (a0 * (5 - i) + a1 * i) / 5;
++      values[6] = 0;
++      values[7] = 255;
++   }
++
++   for (unsigned i = 0; i < 16; i++)
++      alpha[i] = values[(indices >> (i * 3)) & 7];
++}
++
++static void
++transcode_alpha(struct block *block, const uint8_t alpha[16])
++{
++   unsigned min = 255, max = 0;
++   bool one_color = true;
++
++   for (unsigned i = 0; i < 16; i++) {
++      min = MIN2(min, alpha[i]);
++      max = MAX2(max, alpha[i]);
++      one_color &= block->weights[i] == block->weights[0];
++   }
++
++   block->endpoints[0][3] = min;
++   block->endpoints[1][3] = max;
++   block->has_alpha = max != 255 || min != 255;
++   if (min == max)
++      return;
++
++   one_color |= !memcmp(block->endpoints[0], block->endpoints[1], 3);
++
++   if (one_color) {
++      /* The color doesn't need any weights. */
++      const unsigned w = block->weights[0];
++
++      for (unsigned c = 0; c < 3; c++) {
++         const uint8_t v =
++            (block->endpoints[0][c] * (3 - w) + block->endpoints[1][c] * w + 1) / 3;
++         block->endpoints[0][c] = block->endpoints[1][c] = v;
++      }
++
++      block->quant = WEIGHT_QUANT_8;
++      for (unsigned i = 0; i < 16; i++)
++         block->weights[i] = ((alpha[i] - min) * 7 + (max - min) / 2) / (max - min);
++      return;
++   }
++
++   assert(block->quant == WEIGHT_QUANT_4);
++   block->dual_plane = true;
++   for (unsigned i = 0; i < 16; i++)
++      block->alpha_weights[i] = ((alpha[i] - min) * 3 + (max - min) / 2) / (max - min);
++}
++
++void
++st_transcode_s3tc_to_astc_4x4(uint8_t *dst, unsigned dst_stride,
++                              const uint8_t *src, unsigned src_stride,
++                              unsigned width, unsigned height,
++                              mesa_format format)
++{
++   static util_once_flag once = UTIL_ONCE_FLAG_INIT;
++   util_call_once(&once, init_tables);
++
++   const unsigned block_size = _mesa_get_format_bytes(format);
++   const bool is_dxt1 = block_size == 8;
++   const bool has_alpha = _mesa_get_format_bits(format, GL_ALPHA_BITS) > 0;
++   const bool is_dxt3 =
++      format == MESA_FORMAT_RGBA_DXT3 || format == MESA_FORMAT_SRGBA_DXT3;
++
++   for (unsigned y = 0; y < DIV_ROUND_UP(height, 4); y++) {
++      for (unsigned x = 0; x < DIV_ROUND_UP(width, 4); x++) {
++         const uint8_t *src_block = src + y * src_stride + x * block_size;
++         struct block block = { 0 };
++
++         if (is_dxt1) {
++            transcode_color(&block, src_block, true, has_alpha);
++         } else {
++            uint8_t alpha[16];
++
++            if (is_dxt3) {
++               for (unsigned i = 0; i < 16; i++)
++                  alpha[i] = ((src_block[i / 2] >> (i % 2 * 4)) & 0xf) * 17;
++            } else {
++               unpack_dxt5_alpha(alpha, src_block);
++            }
++
++            transcode_color(&block, src_block + 8, false, true);
++            transcode_alpha(&block, alpha);
++         }
++
++         encode_block(dst + y * dst_stride + x * 16, &block);
++      }
++   }
++}
+diff --git a/src/mesa/state_tracker/st_texcompress_s3tc_astc.h b/src/mesa/state_tracker/st_texcompress_s3tc_astc.h
+new file mode 100644
+index 0000000..cdf1160
+--- /dev/null
++++ b/src/mesa/state_tracker/st_texcompress_s3tc_astc.h
+@@ -0,0 +1,27 @@
++/*
++ * Copyright © 2026 Anıl Mihalovsky
++ * SPDX-License-Identifier: MPL-2.0
++ */
++
++#ifndef ST_TEXCOMPRESS_S3TC_ASTC_H
++#define ST_TEXCOMPRESS_S3TC_ASTC_H
++
++#include <stdint.h>
++
++#include "main/formats.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++void
++st_transcode_s3tc_to_astc_4x4(uint8_t *dst, unsigned dst_stride,
++                              const uint8_t *src, unsigned src_stride,
++                              unsigned width, unsigned height,
++                              mesa_format format);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/mesa/state_tracker/st_texture.c b/src/mesa/state_tracker/st_texture.c
+index c3bdd3d..e2eab15 100644
+--- a/src/mesa/state_tracker/st_texture.c
++++ b/src/mesa/state_tracker/st_texture.c
+@@ -225,7 +225,8 @@ st_texture_match_image(struct st_context *st,
+ 
+    /* Check if this image's format matches the established texture's format.
+     */
+-   if (st_mesa_format_to_pipe_format(st, image->TexFormat) != pt->format)
++   if (st_mesa_format_to_pipe_format_for_target(st, image->TexFormat,
++                                                image->TexObject->Target) != pt->format)
+       return GL_FALSE;
+ 
+    st_gl_texture_dims_to_pipe_dims(image->TexObject->Target,
 diff --git a/src/vulkan/runtime/vk_shader_module.c b/src/vulkan/runtime/vk_shader_module.c
 index 7e73d28..f7acf65 100644
 --- a/src/vulkan/runtime/vk_shader_module.c
