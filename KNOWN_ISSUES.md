@@ -8,7 +8,29 @@
 - The module built from this repository has not been loaded. Its code and data are byte-identical to the
   module that was tested, only the translated messages differ.
 
-**Tested on 2026-12-31, with the current version**
+**Tested on 2027-01-01, with the current version**
+- Vulkan CTS 1.4.7.1, parts of it: 49,753 tests of memory, copies and synchronisation, 600 of 2D views of 3D images and texture
+  queries, and a sample of 1/150 of everything (2,623) passed. None failed, no GPU resets.
+- OpenGL ES tests, a sample of 1/12: 7,089 passed, 19 with a warning, 791 not supported, none failed. Another 1,189 tests that
+  read pictures and buffers back passed as well.
+- The full Vulkan CTS hasn't been run with this version.
+- Bugs found and fixed on the way. The first three are in unmodified Mesa as well:
+  - Filtered sampling of a 2D view of a 3D image (`VK_EXT_image_2d_view_of_3d`) returned the last slice for every slice but
+    the first (`tests/dilim_sinav.c`).
+  - zink didn't invalidate the memory before it read an image back, and calculated wrong ranges. This only matters if
+    the memory isn't coherent, which is new here.
+  - The compiler could drop a value that should have been written to a shared register.
+  - `textureSize()` was very slow: a full screen pass with it and `texelFetch()` took 6.7 ms, now 1.2 ms at 720p.
+- New: dual source blending, `VK_EXT_rasterization_order_attachment_access`, and memory that the CPU reads through its cache
+  (`tests/onbellek_sinav.c`).
+- Presenting to a window was tested with the CTS for the first time (X11, with software presentation), a sample of 1/2:
+  208 tests passed and 9 failed.
+  - Some are `present_id_wait.wait2`. They fail with unmodified Mesa too.
+  - The others are `maintenance1.release_images` with a window that is resized. They fail now and then. The test
+    doesn't expect the image to be out of date at one point. It failed 5 of 12 times, with the version before 3 of 12 times,
+    and with unmodified Mesa never, so our changes to the timing make it visible.
+
+**Tested on 2026-12-31, with the version before**
 - OpenGL ES tests (dEQP), for the first time: two samples of 1/12 of the lists for ES 2, 3 and 3.1.
   In the first one 84 tests failed. The bugs were fixed and the failing groups pass now. The second one, with the fixes:
   7,077 passed, 20 with a warning, 807 not supported, none failed, no GPU resets.

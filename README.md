@@ -70,6 +70,35 @@ Not all of this is the driver:
 
 The FPS are without copying the picture to the screen. At 1080p, `d1_canals_06` has about 30 FPS.
 
+**New on 1 January 2027: the game's own OpenGL, without gl4es, and copying the picture to the screen.** Zink can give the
+game desktop OpenGL directly. All at 720p in `d1_trainstation_02`. The rows without
+copying were measured in turns several times, those with copying in one to three runs of three readings per version:
+
+| How | Before | Now |
+|---|---:|---:|
+| OpenGL through zink, picture not copied | 65 | **71** |
+| OpenGL through zink, picture copied to an X server without GPU access (Xvfb) | 11 | **57** |
+| gl4es, picture not copied | 88 | 86 (no change) |
+| gl4es, picture copied to Xvfb | 12 | **64** (51 to 68) |
+
+- The game used to wait for the GPU in every frame when the CPU presents the picture. Now the thread that presents does.
+- The CPU read the picture from uncached memory: 28 ms per frame on a small core. There is cached memory now, and it takes
+  1.3 ms. That also makes `glReadPixels()` faster. It needs access to `/dev/dma_heap/system`, see "Using it".
+
+### A PlayStation 2 emulator
+
+ARMSX2 with NBA 2K11, in a match, at the original resolution. Averages of the first 30 seconds from the same saved state, two
+runs each.
+
+| | Before | Now |
+|---|---:|---:|
+| FPS | 8.2 and 8.3 | **32.1 and 32.5** |
+
+The emulator has to read the pixel that it draws over. The chip can do that inside its tile memory, and the driver offers it now
+(`VK_EXT_rasterization_order_attachment_access`). ARMSX2 only uses it on GPUs that it knows, so the emulator needed
+a small change as well. Later runs were between 28 and 33 FPS.
+We have no number for the vendor driver which was measured in the same way.
+
 ## What is here
 
 | Folder | Contents |
@@ -113,6 +142,13 @@ insmod kernel/powervr_acik.ko gpu_mhz=1008
 export VK_DRIVER_FILES=$(ls /opt/mesa-a733/share/vulkan/icd.d/powervr_mesa_icd*.json)
 export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
 export MESA_LOADER_DRIVER_OVERRIDE=zink     # OpenGL
+```
+
+Programs that don't run as root need a rule for the cached memory. Without it everything works, but reading pictures back is slow.
+
+```sh
+echo 'SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"' > /etc/udev/rules.d/70-a733-dma-heap.rules
+udevadm control --reload; udevadm trigger --subsystem-match=dma_heap
 ```
 
 ## How it was made

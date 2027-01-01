@@ -106,18 +106,20 @@ index 0928129..010afc1 100644
         # Ironically, mark these as imprecise because removing the conversions may
         # preserve more precision than doing the conversions (e.g.,
 diff --git a/src/compiler/nir/nir_opt_preamble.c b/src/compiler/nir/nir_opt_preamble.c
-index 3f98290..2f996eb 100644
+index 3f98290..9feffd5 100644
 --- a/src/compiler/nir/nir_opt_preamble.c
 +++ b/src/compiler/nir/nir_opt_preamble.c
-@@ -202,6 +202,7 @@ can_move_intrinsic(nir_intrinsic_instr *instr, opt_preamble_ctx *ctx)
+@@ -202,6 +202,9 @@ can_move_intrinsic(nir_intrinsic_instr *instr, opt_preamble_ctx *ctx)
     /* Intrinsics which can be moved if the sources can */
     case nir_intrinsic_load_ubo:
     case nir_intrinsic_load_ubo_vec4:
 +   case nir_intrinsic_load_ubo_push_pco:
++   case nir_intrinsic_load_tex_state_pco:
++   case nir_intrinsic_load_tex_meta_pco:
     case nir_intrinsic_load_push_constant:
     case nir_intrinsic_load_push_data_intel:
     case nir_intrinsic_get_ubo_size:
-@@ -241,6 +242,7 @@ can_move_intrinsic(nir_intrinsic_instr *instr, opt_preamble_ctx *ctx)
+@@ -241,6 +244,7 @@ can_move_intrinsic(nir_intrinsic_instr *instr, opt_preamble_ctx *ctx)
     case nir_intrinsic_load_constant_agx:
     case nir_intrinsic_bindless_image_agx:
     case nir_intrinsic_bindless_sampler_agx:
@@ -184,6 +186,34 @@ index 46b6d1c..05be5f2 100644
                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                   0, 1, &mb, 0, NULL, 0, NULL);
        VRAM_ALLOC_LOOP(result,
+diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
+index e44e588..1e7932f 100644
+--- a/src/gallium/drivers/zink/zink_blit.c
++++ b/src/gallium/drivers/zink/zink_blit.c
+@@ -437,6 +437,23 @@ zink_blit(struct pipe_context *pctx,
+ 
+ 
+ 
++   /* Without filtering, decoding sRGB from the source and encoding it again
++    * for the destination returns the same bits, so draw with linear views.
++    */
++   struct pipe_blit_info linear_info;
++   if (info->filter == PIPE_TEX_FILTER_NEAREST &&
++       info->src.resource->nr_samples <= 1 &&
++       !info->alpha_blend &&
++       util_format_is_srgb(info->src.format) &&
++       util_format_is_srgb(info->dst.format) &&
++       util_format_linear(info->src.format) != info->src.format &&
++       util_format_linear(info->dst.format) != info->dst.format) {
++      linear_info = *info;
++      linear_info.src.format = util_format_linear(info->src.format);
++      linear_info.dst.format = util_format_linear(info->dst.format);
++      info = &linear_info;
++   }
++
+    bool stencil_blit = false;
+    if (!util_blitter_is_blit_supported(ctx->blitter, info)) {
+       /* D/S blits could still work when split. stencil only blits are workaroundable. otherwise, nope out. */
 diff --git a/src/gallium/drivers/zink/zink_clear.c b/src/gallium/drivers/zink/zink_clear.c
 index 156175f..92690ee 100644
 --- a/src/gallium/drivers/zink/zink_clear.c
@@ -221,8 +251,84 @@ index 9ee68fe..2e4c34b 100644
  
     /* update the render-passes HUD query */
     ctx->hud.render_passes++;
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 678f455..2e5aef5 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1413,6 +1413,10 @@ allocate_bo(struct zink_screen *screen, const struct pipe_resource *templ,
+           !(heap == ZINK_HEAP_DEVICE_LOCAL_VISIBLE && screen->vis_vram_coherent))
+          heap = zink_heap_from_domain_flags(alloc_info->flags & ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, alloc_info->aflags);
+    }
++   if (heap == ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED && screen->cached_heap_incoherent &&
++       (templ->usage != PIPE_USAGE_STAGING ||
++        templ->flags & (PIPE_RESOURCE_FLAG_MAP_COHERENT | PIPE_RESOURCE_FLAG_MAP_PERSISTENT)))
++      heap = ZINK_HEAP_HOST_VISIBLE_COHERENT;
+ 
+    VkMemoryDedicatedAllocateInfo ded_alloc_info = {
+       .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+@@ -3033,26 +3037,16 @@ zink_transfer_copy_bufimage(struct zink_context *ctx,
+    zink_copy_image_buffer(ctx, dst, src, x, 0, 0, trans->base.b.level, &trans->base.b.box, trans->base.b.usage);
+ }
+ 
+-ALWAYS_INLINE static void
+-align_offset_size(const VkDeviceSize alignment, VkDeviceSize *offset, VkDeviceSize *size, VkDeviceSize obj_size)
+-{
+-   VkDeviceSize align = *offset % alignment;
+-   if (alignment - 1 > *offset)
+-      *offset = 0;
+-   else
+-      *offset -= align, *size += align;
+-   align = alignment - (*size % alignment);
+-   if (*offset + *size + align > obj_size)
+-      *size = obj_size - *offset;
+-   else
+-      *size += align;
+-}
+-
+ VkMappedMemoryRange
+ zink_resource_init_mem_range(struct zink_screen *screen, struct zink_resource_object *obj, VkDeviceSize offset, VkDeviceSize size)
+ {
++   const VkDeviceSize atom = screen->info.props.limits.nonCoherentAtomSize;
++   /* offsets are relative to the memory, which can have other objects as well */
++   const VkDeviceSize obj_end = obj->offset + obj->size;
++   const VkDeviceSize end = MIN2(align64(offset + size, atom), obj_end);
+    assert(obj->size);
+-   align_offset_size(screen->info.props.limits.nonCoherentAtomSize, &offset, &size, obj->size);
++   offset = ROUND_DOWN_TO(offset, atom);
++   size = end - offset;
+    VkMappedMemoryRange range = {
+       VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+       NULL,
+@@ -3445,6 +3439,12 @@ zink_image_map(struct pipe_context *pctx,
+       }
+ 
+       ptr = map_resource(screen, staging_res);
++      if (ptr && (usage & PIPE_MAP_READ) && !staging_res->obj->coherent) {
++         VkMappedMemoryRange range = zink_resource_init_mem_range(screen, staging_res->obj, staging_res->obj->offset, templ.width0);
++         if (VKSCR(InvalidateMappedMemoryRanges)(screen->dev, 1, &range) != VK_SUCCESS) {
++            mesa_loge("ZINK: vkInvalidateMappedMemoryRanges failed");
++         }
++      }
+    } else {
+       assert(res->linear);
+       ptr = map_resource(screen, res);
+@@ -3477,10 +3477,10 @@ zink_image_map(struct pipe_context *pctx,
+                         (box->y / desc->block.height) * srl.rowPitch +
+                         (box->x / desc->block.width) * (desc->block.bits / 8);
+       if (!res->obj->coherent) {
+-         VkDeviceSize size = (VkDeviceSize)box->width * box->height * desc->block.bits / 8;
+-         VkMappedMemoryRange range = zink_resource_init_mem_range(screen, res->obj, res->obj->offset + offset, size);
+-         if (VKSCR(FlushMappedMemoryRanges)(screen->dev, 1, &range) != VK_SUCCESS) {
+-            mesa_loge("ZINK: vkFlushMappedMemoryRanges failed");
++         /* the rows aren't contiguous */
++         VkMappedMemoryRange range = zink_resource_init_mem_range(screen, res->obj, res->obj->offset, res->obj->size);
++         if (VKSCR(InvalidateMappedMemoryRanges)(screen->dev, 1, &range) != VK_SUCCESS) {
++            mesa_loge("ZINK: vkInvalidateMappedMemoryRanges failed");
+          }
+       }
+       ptr = ((uint8_t *)ptr) + offset;
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index 4d981d3..965fd2b 100644
+index 4d981d3..12b88ee 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -1193,7 +1193,7 @@ zink_init_screen_caps(struct zink_screen *screen)
@@ -265,6 +371,26 @@ index 4d981d3..965fd2b 100644
     if (zink_driverid(screen) == VK_DRIVER_ID_AMD_PROPRIETARY)
        /* this completely breaks xfb somehow */
        screen->info.have_EXT_extended_dynamic_state2 = false;
+@@ -3910,6 +3927,19 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+          assert(i == ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED || i == ZINK_HEAP_DEVICE_LOCAL_LAZY ||
+                 i == ZINK_HEAP_DEVICE_LOCAL_VISIBLE);
+          if (i == ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED) {
++            /* Reading uncached memory is very slow. Cached memory without
++             * coherency is fine as long as nothing needs to be coherent: the
++             * maps flush and invalidate it.
++             */
++            const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++            for (unsigned j = 0; j < screen->info.mem_props.memoryTypeCount; j++) {
++               if ((screen->info.mem_props.memoryTypes[j].propertyFlags & cached) == cached)
++                  screen->heap_map[i][screen->heap_count[i]++] = j;
++            }
++            if (screen->heap_count[i]) {
++               screen->cached_heap_incoherent = true;
++               continue;
++            }
+             memcpy(screen->heap_map[i], screen->heap_map[ZINK_HEAP_HOST_VISIBLE_COHERENT], screen->heap_count[ZINK_HEAP_HOST_VISIBLE_COHERENT]);
+             screen->heap_count[i] = screen->heap_count[ZINK_HEAP_HOST_VISIBLE_COHERENT];
+          } else {
 diff --git a/src/gallium/drivers/zink/zink_synchronization.cpp b/src/gallium/drivers/zink/zink_synchronization.cpp
 index 795d4bb..563feed 100644
 --- a/src/gallium/drivers/zink/zink_synchronization.cpp
@@ -301,7 +427,7 @@ index 795d4bb..563feed 100644
        VkCommandBuffer cmdbuf = UNSYNCHRONIZED ? ctx->bs->unsynchronized_cmdbuf :
                                                  is_write ? zink_get_cmdbuf(ctx, NULL, res) : zink_get_cmdbuf(ctx, res, NULL);
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index cb0fe7d..a6dc3db 100644
+index cb0fe7d..9ac0aae 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
 @@ -693,6 +693,10 @@ struct zink_batch_state {
@@ -315,6 +441,14 @@ index cb0fe7d..a6dc3db 100644
  };
  
  static inline struct zink_batch_state *
+@@ -1619,6 +1623,7 @@ struct zink_screen {
+    uint8_t heap_map[ZINK_HEAP_MAX][VK_MAX_MEMORY_TYPES];  // mapping from zink heaps to memory type indices
+    uint8_t heap_count[ZINK_HEAP_MAX];  // number of memory types per zink heap
+    bool resizable_bar;
++   bool cached_heap_incoherent; //ZINK_HEAP_HOST_VISIBLE_COHERENT_CACHED is cached but not coherent
+    bool vis_vram_full;
+    bool vis_vram_coherent; //resizable_bar and all host-visible VRAM memory types are coherent
+ 
 diff --git a/src/imagination/common/pvr_debug.c b/src/imagination/common/pvr_debug.c
 index e910f4b..e61128c 100644
 --- a/src/imagination/common/pvr_debug.c
@@ -586,7 +720,7 @@ index 6860e04..f50382d 100644
           progress = true;
        }
 diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
-index 30c4a80..ec67477 100644
+index 30c4a80..99ec82a 100644
 --- a/src/imagination/pco/pco_data.h
 +++ b/src/imagination/pco/pco_data.h
 @@ -77,8 +77,8 @@ typedef struct _pco_fs_data {
@@ -628,7 +762,18 @@ index 30c4a80..ec67477 100644
        bool sample_locations;
        bool alpha_to_coverage;
        bool olchk_skip;
-@@ -152,6 +160,11 @@ enum pco_image_meta {
+@@ -145,6 +153,10 @@ typedef struct _pco_cs_data {
+ /** PCO image descriptor metadata. */
+ enum pco_image_meta {
+    PCO_IMAGE_META_LAYER_SIZE,
++   /* 2D views of 3D images don't have layers. It's the normalized coordinate of
++    * the slice for them, as a float.
++    */
++   PCO_IMAGE_META_Z_COORD = PCO_IMAGE_META_LAYER_SIZE,
+    PCO_IMAGE_META_BUFFER_ELEMS,
+    PCO_IMAGE_META_Z_SLICE,
+    PCO_IMAGE_META_PCK_INFO,
+@@ -152,6 +164,11 @@ enum pco_image_meta {
     PCO_IMAGE_META_COUNT,
  };
  
@@ -640,7 +785,7 @@ index 30c4a80..ec67477 100644
  /** PCO sampler descriptor metadata. */
  enum pco_sampler_meta {
     PCO_SAMPLER_META_COMPARE_OP,
-@@ -172,6 +185,9 @@ typedef struct _pco_binding_data {
+@@ -172,6 +189,9 @@ typedef struct _pco_binding_data {
  
     /** Whether the descriptor binding is an inline uniform block. */
     bool is_inline_ubo;
@@ -650,7 +795,7 @@ index 30c4a80..ec67477 100644
  } pco_binding_data;
  
  /** PCO descriptor set data. */
-@@ -192,6 +208,21 @@ typedef struct _pco_push_const_data {
+@@ -192,6 +212,21 @@ typedef struct _pco_push_const_data {
     unsigned used;
  } pco_push_const_data;
  
@@ -672,7 +817,7 @@ index 30c4a80..ec67477 100644
  /** PCO common data. */
  typedef struct _pco_common_data {
     /** System value mappings. */
-@@ -225,6 +256,10 @@ typedef struct _pco_common_data {
+@@ -225,6 +260,10 @@ typedef struct _pco_common_data {
  
     pco_range preamble; /** Preamble shared register info. */
  
@@ -683,7 +828,7 @@ index 30c4a80..ec67477 100644
     struct {
        bool atomics; /** Whether the shader uses atomics. */
        bool barriers; /** Whether the shader uses barriers. */
-@@ -236,7 +271,8 @@ typedef struct _pco_common_data {
+@@ -236,7 +275,8 @@ typedef struct _pco_common_data {
        bool preamble; /** Does the shader have a preamble shader? */
     } uses;
  
@@ -693,7 +838,7 @@ index 30c4a80..ec67477 100644
     bool null_descriptor;
     bool image_2d_view_of_3d;
     bool sampler_2d_view_of_3d;
-@@ -274,4 +310,6 @@ static_assert(sizeof(pco_precomp_data) == 8, "sizeof(pco_precomp_data) != 8");
+@@ -274,4 +314,6 @@ static_assert(sizeof(pco_precomp_data) == 8, "sizeof(pco_precomp_data) != 8");
  pco_precomp_data pco_get_precomp_data(pco_shader *shader);
  
  struct pvr_stats pco_get_pvr_stats(pco_shader *shader);
@@ -3291,7 +3436,7 @@ index cca59f8..74cb49e 100644
     hdr=(I_IGRP_HDR_CONTROL, [
        ('olchk', False),
 diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
-index da87014..c2d7c7d 100644
+index da87014..dc1e024 100644
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
 @@ -16,7 +16,9 @@
@@ -3556,33 +3701,54 @@ index da87014..c2d7c7d 100644
        NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
        NIR_PASS(_, nir, nir_lower_is_helper_invocation);
        NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
-@@ -1109,9 +1230,22 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1109,14 +1230,18 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, pco_nir_lower_vs_intrinsics);
     }
  
 -   if (!nir->info.internal && PCO_DEBUG(PREAMBLE)) {
 -      NIR_PASS(_, nir, nir_opt_reassociate, nir_reassociate_scalar_math |
 -                                            nir_reassociate_cse_heuristic);
+-
+-      NIR_PASS(_, nir, pco_nir_opt_preamble, data);
+-      NIR_PASS(_, nir, pco_nir_lower_preamble_to_scalar);
 +   if (nir->info.stage == MESA_SHADER_FRAGMENT && !nir->info.internal &&
 +       !PCO_DEBUG(NO_UBO_PUSH)) {
 +      NIR_PASS(_, nir, pco_nir_push_ubos, data);
-+   }
-+
+    }
+ 
 +   /* The preamble of compute shaders is run by the coefficient sync task. With
 +    * several contexts in use its results occasionally don't make it to the shader,
 +    * which then sees the shared registers of an earlier dispatch.
 +    */
 +   bool use_preamble = !nir->info.internal && !PCO_DEBUG(NO_PREAMBLE) &&
 +                       nir->info.stage != MESA_SHADER_COMPUTE;
++
+    if (data->common.uses.usclib) {
+       assert(ctx->usclib);
+ 
+@@ -1146,6 +1271,21 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+                });
+    }
+ 
 +   if (use_preamble) {
++      /* Have the results of the functions considered for the preamble, and don't
++       * place values there which are constant or not used.
++       */
++      pco_nir_opt(ctx, nir, data, true);
++
 +      if (PCO_DEBUG(REASSOC)) {
 +         NIR_PASS(_, nir, nir_opt_reassociate, nir_reassociate_scalar_math |
 +                                               nir_reassociate_cse_heuristic);
 +      }
- 
-       NIR_PASS(_, nir, pco_nir_opt_preamble, data);
-       NIR_PASS(_, nir, pco_nir_lower_preamble_to_scalar);
-@@ -1178,6 +1312,20 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
++
++      NIR_PASS(_, nir, pco_nir_opt_preamble, data);
++      NIR_PASS(_, nir, pco_nir_lower_preamble_to_scalar);
++   }
++
+    NIR_PASS(_,
+             nir,
+             nir_lower_io_to_scalar,
+@@ -1178,6 +1318,20 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, true);
  
@@ -3603,7 +3769,7 @@ index da87014..c2d7c7d 100644
     if (pco_should_print_nir(nir)) {
        puts("after pco_lower_nir:");
        nir_print_shader(nir, stdout);
-@@ -1200,6 +1348,129 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
+@@ -1200,6 +1354,129 @@ lower_phi_with_undefs(nir_builder *b, nir_phi_instr *phi, UNUSED void *cb_data)
     return progress;
  }
  
@@ -3733,7 +3899,7 @@ index da87014..c2d7c7d 100644
  static bool
  remat_load_const(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
  {
-@@ -1250,6 +1521,13 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1250,6 +1527,13 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, nir_opt_algebraic_late);
        NIR_PASS(_, nir, pco_nir_lower_algebraic_late);
        NIR_PASS(_, nir, nir_opt_constant_folding);
@@ -3747,7 +3913,7 @@ index da87014..c2d7c7d 100644
        NIR_PASS(_, nir, nir_lower_load_const_to_scalar);
        NIR_PASS(_, nir, nir_lower_all_phis_to_scalar);
        NIR_PASS(_, nir, nir_opt_copy_prop);
-@@ -1261,6 +1539,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1261,6 +1545,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  
     pco_nir_opt(ctx, nir, data, false);
  
@@ -4223,7 +4389,7 @@ index 0b0a3d1..ec7cca6 100644
 +   return progress;
  }
 diff --git a/src/imagination/pco/pco_nir_preamble.c b/src/imagination/pco/pco_nir_preamble.c
-index cf0d8db..2f715a5 100644
+index cf0d8db..820f0a6 100644
 --- a/src/imagination/pco/pco_nir_preamble.c
 +++ b/src/imagination/pco/pco_nir_preamble.c
 @@ -20,6 +20,7 @@
@@ -4234,18 +4400,20 @@ index cf0d8db..2f715a5 100644
  
  #include <assert.h>
  #include <stdbool.h>
-@@ -67,6 +68,10 @@ static bool avoid_intr(const nir_intrinsic_instr *intr, UNUSED const void *data)
+@@ -67,6 +68,12 @@ static bool avoid_intr(const nir_intrinsic_instr *intr, UNUSED const void *data)
     case nir_intrinsic_load_workgroup_id:
        return true;
  
 +   /* Already in shareds. */
 +   case nir_intrinsic_load_ubo_push_pco:
++   case nir_intrinsic_load_tex_state_pco:
++   case nir_intrinsic_load_tex_meta_pco:
 +      return true;
 +
     default:
        break;
     }
-@@ -74,9 +79,29 @@ static bool avoid_intr(const nir_intrinsic_instr *intr, UNUSED const void *data)
+@@ -74,9 +81,29 @@ static bool avoid_intr(const nir_intrinsic_instr *intr, UNUSED const void *data)
     return false;
  }
  
@@ -4275,7 +4443,7 @@ index cf0d8db..2f715a5 100644
     case nir_instr_type_intrinsic:
        return avoid_intr(nir_instr_as_intrinsic(instr), data);
  
-@@ -87,10 +112,202 @@ static bool avoid_instr(const nir_instr *instr, const void *data)
+@@ -87,10 +114,202 @@ static bool avoid_instr(const nir_instr *instr, const void *data)
     return false;
  }
  
@@ -4479,7 +4647,7 @@ index cf0d8db..2f715a5 100644
        .subgroup_size_uniform = true,
        .load_workgroup_size_allowed = true,
        .def_size = def_size,
-@@ -123,6 +340,171 @@ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data)
+@@ -123,6 +342,171 @@ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data)
     return true;
  }
  
@@ -4826,6 +4994,38 @@ index ec2964b..25e538a 100644
        progress |= nir_shader_intrinsics_pass(shader,
                                               lower_alpha_to_one,
                                               nir_metadata_control_flow,
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index d6feb40..9d42d18 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -550,10 +550,12 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+                                                 .desc_set = tex_desc_set,
+                                                 .binding = tex_binding);
+ 
+-      nir_def *z_slice = nir_channel(b, tex_meta, PCO_IMAGE_META_Z_SLICE);
+-
+-      if (tex_src_is_float(tex, nir_tex_src_coord))
+-         z_slice = nir_i2f32(b, z_slice);
++      /* The coordinates are normalized if they're floats. */
++      nir_def *z_slice = nir_channel(b,
++                                     tex_meta,
++                                     tex_src_is_float(tex, nir_tex_src_coord)
++                                        ? PCO_IMAGE_META_Z_COORD
++                                        : PCO_IMAGE_META_Z_SLICE);
+ 
+       tex_srcs[nir_tex_src_coord] =
+          nir_pad_vector(b, tex_srcs[nir_tex_src_coord], 3);
+@@ -1199,8 +1201,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+                                               .component = 0,
+                                               .dest_type = nir_intrinsic_dest_type(intr),
+                                               .io_semantics.location = FRAG_RESULT_COLOR,
+-                                              .io_semantics.num_slots = 1/*,
+-                                              .io_semantics.fb_fetch_output = true*/);
++                                              .io_semantics.num_slots = 1,
++                                              .io_semantics.fb_fetch_output = true);
+          nir_def_rewrite_uses(&intr->def, loaded_ia);
+          nir_instr_remove(&intr->instr);
+          return true;
 diff --git a/src/imagination/pco/pco_nir_vk.c b/src/imagination/pco/pco_nir_vk.c
 index bb071fb..4e5fa42 100644
 --- a/src/imagination/pco/pco_nir_vk.c
@@ -4933,7 +5133,7 @@ index ca868c7..c802507 100644
  O_FNEG = pseudo_op('fneg', OM_ALU, 1, 1)
  O_FABS = pseudo_op('fabs', OM_ALU, 1, 1)
 diff --git a/src/imagination/pco/pco_opt.c b/src/imagination/pco/pco_opt.c
-index b9aedea..6184d91 100644
+index b9aedea..e0ed945 100644
 --- a/src/imagination/pco/pco_opt.c
 +++ b/src/imagination/pco/pco_opt.c
 @@ -12,6 +12,7 @@
@@ -5070,7 +5270,32 @@ index b9aedea..6184d91 100644
  
           /* TODO: types? */
           *psrc = _repl;
-@@ -679,16 +723,6 @@ bool pco_dce(pco_shader *shader)
+@@ -521,7 +565,6 @@ static inline bool pco_opt_prop_hw_comps(pco_shader *shader)
+             continue;
+ 
+          pco_ref dest = instr->dest[0];
+-         assert(pco_ref_is_ssa(dest));
+ 
+          unsigned offset = pco_ref_get_imm(instr->src[1]);
+ 
+@@ -530,7 +573,15 @@ static inline bool pco_opt_prop_hw_comps(pco_shader *shader)
+          repl = pco_ref_chans(repl, 1);
+          repl = pco_ref_offset(repl, offset);
+ 
+-         progress |= try_prop_hw_comp(dest, repl, instr);
++         if (pco_ref_is_ssa(dest)) {
++            progress |= try_prop_hw_comp(dest, repl, instr);
++         } else {
++            /* The destination of a mov has been back-propagated. */
++            pco_builder b =
++               pco_builder_create(func, pco_cursor_before_instr(instr));
++            pco_mov(&b, dest, repl);
++            progress = true;
++         }
+ 
+          pco_instr_delete(instr);
+       }
+@@ -679,16 +730,6 @@ bool pco_dce(pco_shader *shader)
     return progress;
  }
  
@@ -5087,7 +5312,7 @@ index b9aedea..6184d91 100644
  /**
   * \brief Shrinks vectors with unused components.
   *
-@@ -704,10 +738,6 @@ bool pco_shrink_vecs(pco_shader *shader)
+@@ -704,10 +745,6 @@ bool pco_shrink_vecs(pco_shader *shader)
           if (vec->op != PCO_OP_VEC)
              continue;
  
@@ -5098,7 +5323,7 @@ index b9aedea..6184d91 100644
           pco_ref *pdest = &vec->dest[0];
           unsigned chans_used = 0;
           unsigned chans = pco_ref_get_chans(*pdest);
-@@ -740,9 +770,25 @@ bool pco_shrink_vecs(pco_shader *shader)
+@@ -740,9 +777,25 @@ bool pco_shrink_vecs(pco_shader *shader)
           if (chans_used == chans)
              continue;
  
@@ -5126,7 +5351,7 @@ index b9aedea..6184d91 100644
  
           progress = true;
        }
-@@ -751,70 +797,1849 @@ bool pco_shrink_vecs(pco_shader *shader)
+@@ -751,70 +804,1849 @@ bool pco_shrink_vecs(pco_shader *shader)
     return progress;
  }
  
@@ -8921,6 +9146,26 @@ index ee55832..782f9a8 100644
           store_addr = nir_uadd64_32(store_addr.x, store_addr.y, block_size_dw * sizeof(uint32_t));
        }
     }
+diff --git a/src/imagination/pco/usclib/tex.cl b/src/imagination/pco/usclib/tex.cl
+index 58ada4d..70a84e6 100644
+--- a/src/imagination/pco/usclib/tex.cl
++++ b/src/imagination/pco/usclib/tex.cl
+@@ -80,8 +80,13 @@ usclib_tex_state_size(uint4 tex_state, uint num_comps, enum glsl_sampler_dim dim
+    if (is_array)
+       --num_comps;
+ 
+-   for (unsigned u = 0; u < num_comps; ++u)
+-      size_comps[u] = MAX2(size_comps[u] >> lod, 1);
++   /* Not a loop with an indirect access, which wouldn't be unrolled. */
++   if (num_comps > 0)
++      size_comps.x = MAX2(size_comps.x >> lod, 1);
++   if (num_comps > 1)
++      size_comps.y = MAX2(size_comps.y >> lod, 1);
++   if (num_comps > 2)
++      size_comps.z = MAX2(size_comps.z >> lod, 1);
+ 
+    if (is_array) {
+       if (dim == GLSL_SAMPLER_DIM_1D)
 diff --git a/src/imagination/pdsc/pdsc.c b/src/imagination/pdsc/pdsc.c
 index fb57022..53680d9 100644
 --- a/src/imagination/pdsc/pdsc.c
@@ -12581,7 +12826,7 @@ index 64391e7..61fb085 100644
     if (result != VK_SUCCESS) {
        pvr_free_render(ctx);
 diff --git a/src/imagination/vulkan/pvr_arch_image.c b/src/imagination/vulkan/pvr_arch_image.c
-index 196a956..0ff8b33 100644
+index 196a956..948051f 100644
 --- a/src/imagination/vulkan/pvr_arch_image.c
 +++ b/src/imagination/vulkan/pvr_arch_image.c
 @@ -120,6 +120,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
@@ -12607,6 +12852,22 @@ index 196a956..0ff8b33 100644
     } else if (image->vk.image_type == VK_IMAGE_TYPE_3D
                && device->vk.enabled_features.imageSlicedViewOf3D
                && image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+@@ -143,6 +152,15 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
+ 
+    pvr_adjust_non_compressed_view(image, plane, &info);
+ 
++   if (image->vk.image_type == VK_IMAGE_TYPE_3D &&
++       iview->vk.view_type == VK_IMAGE_VIEW_TYPE_2D) {
++      const unsigned depth =
++         u_minify(image->vk.extent.depth, iview->vk.base_mip_level);
++
++      /* See PCO_IMAGE_META_Z_COORD. */
++      info.layer_size = fui((info.z_slice + 0.5f) / depth);
++   }
++
+    if (ycbcr_iview) {
+       const VkSamplerYcbcrConversionInfo *pConversion =
+          vk_find_struct_const(pCreateInfo->pNext,
 diff --git a/src/imagination/vulkan/pvr_arch_job_common.c b/src/imagination/vulkan/pvr_arch_job_common.c
 index f420deb..e624e2f 100644
 --- a/src/imagination/vulkan/pvr_arch_job_common.c
@@ -16482,10 +16743,30 @@ index 0000000..4897ae8
 +
 +#endif /* PVR_DBSC_TABLE_H */
 diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
-index ca82eae..05b6a28 100644
+index ca82eae..37d02d6 100644
 --- a/src/imagination/vulkan/pvr_device.c
 +++ b/src/imagination/vulkan/pvr_device.c
-@@ -182,6 +182,7 @@ void pvr_rstate_entry_remove(struct pvr_device *device,
+@@ -38,7 +38,11 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <unistd.h>
+ #include <vulkan/vulkan.h>
++#include <xf86drm.h>
++
++#include <linux/dma-heap.h>
+ 
+ #include "hwdef/pvr_hw_utils.h"
+ #include "hwdef/rogue_hw_utils.h"
+@@ -59,6 +63,7 @@
+ #include "pvr_util.h"
+ #include "pvr_winsys.h"
+ #include "pvr_wsi.h"
++#include "util/cache_ops.h"
+ #include "util/log.h"
+ #include "util/macros.h"
+ #include "util/mesa-blake3.h"
+@@ -182,11 +187,35 @@ void pvr_rstate_entry_remove(struct pvr_device *device,
        list_del(&entry->link);
  
        vk_free(&device->vk.alloc, entry);
@@ -16493,7 +16774,61 @@ index ca82eae..05b6a28 100644
     }
  
     simple_mtx_unlock(&device->rs_mtx);
-@@ -468,8 +469,14 @@ VkResult pvr_MapMemory2(VkDevice _device,
+ }
+ 
++static VkResult pvr_create_cached_bo(struct pvr_device *device,
++                                     uint64_t size,
++                                     uint64_t alignment,
++                                     struct pvr_winsys_bo **const bo_out)
++{
++   struct dma_heap_allocation_data data = {
++      .len = align64(size,
++                     MAX3(alignment,
++                          device->ws->page_size,
++                          device->ws->bo_page_size)),
++      .fd_flags = O_RDWR | O_CLOEXEC,
++   };
++   VkResult result;
++
++   if (drmIoctl(device->pdevice->dma_heap_fd, DMA_HEAP_IOCTL_ALLOC, &data))
++      return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
++   result = device->ws->ops->buffer_create_from_fd(device->ws, data.fd, bo_out);
++   close(data.fd);
++
++   return result;
++}
++
+ VkResult pvr_AllocateMemory(VkDevice _device,
+                             const VkMemoryAllocateInfo *pAllocateInfo,
+                             const VkAllocationCallbacks *pAllocator,
+@@ -290,6 +319,17 @@ VkResult pvr_AllocateMemory(VkDevice _device,
+        */
+       const uint64_t alignment = device->heaps.general_heap->page_size;
+ 
++      if (mem_type->propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) {
++         result = pvr_create_cached_bo(device,
++                                       pAllocateInfo->allocationSize,
++                                       alignment,
++                                       &mem->bo);
++         if (result != VK_SUCCESS)
++            goto err_vk_device_memory_destroy;
++
++         goto allocated;
++      }
++
+       /* FIXME: Need to determine the flags based on
+        * device->pdevice->memory.memoryTypes[pAllocateInfo->memoryTypeIndex].propertyFlags.
+        *
+@@ -307,6 +347,7 @@ VkResult pvr_AllocateMemory(VkDevice _device,
+          goto err_vk_device_memory_destroy;
+    }
+ 
++allocated:
+    if (!vk_memory_budget_try_add(device->pdevice->heaps_budget,
+                                  mem_type->heapIndex,
+                                  mem->bo->size, mem_heap->size)) {
+@@ -468,8 +509,14 @@ VkResult pvr_MapMemory2(VkDevice _device,
        vk_debug_ignored_stype(sType);
     }
  
@@ -16509,6 +16844,61 @@ index ca82eae..05b6a28 100644
 +                                                     : mem->bo->size);
     if (result != VK_SUCCESS)
        return result;
+ 
+@@ -493,10 +540,43 @@ VkResult pvr_UnmapMemory2(VkDevice _device,
+    return VK_SUCCESS;
+ }
+ 
++static void pvr_sync_mapped_ranges(struct pvr_device *device,
++                                   uint32_t range_count,
++                                   const VkMappedMemoryRange *ranges,
++                                   bool invalidate)
++{
++   for (uint32_t i = 0; i < range_count; i++) {
++      VK_FROM_HANDLE(pvr_device_memory, mem, ranges[i].memory);
++      const VkMemoryType *mem_type =
++         &device->pdevice->memory.memoryTypes[mem->vk.memory_type_index];
++      uint64_t size;
++      void *start;
++
++      if (mem_type->propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
++         continue;
++
++      if (!mem->bo->map || ranges[i].offset >= mem->bo->map_size)
++         continue;
++
++      size = vk_device_memory_range(&mem->vk, ranges[i].offset, ranges[i].size);
++      size = MIN2(size, mem->bo->map_size - ranges[i].offset);
++      start = (uint8_t *)mem->bo->map + ranges[i].offset;
++
++      if (invalidate)
++         util_flush_inval_range(start, size);
++      else
++         util_flush_range(start, size);
++   }
++}
++
+ VkResult pvr_FlushMappedMemoryRanges(VkDevice _device,
+                                      uint32_t memoryRangeCount,
+                                      const VkMappedMemoryRange *pMemoryRanges)
+ {
++   VK_FROM_HANDLE(pvr_device, device, _device);
++
++   pvr_sync_mapped_ranges(device, memoryRangeCount, pMemoryRanges, false);
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -505,6 +585,10 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
+                                  uint32_t memoryRangeCount,
+                                  const VkMappedMemoryRange *pMemoryRanges)
+ {
++   VK_FROM_HANDLE(pvr_device, device, _device);
++
++   pvr_sync_mapped_ranges(device, memoryRangeCount, pMemoryRanges, true);
++
+    return VK_SUCCESS;
+ }
  
 diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
 index cf3dbbf..4128688 100644
@@ -16853,10 +17243,24 @@ index 1b52787..33758be 100644
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
 diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
-index 1f46792..9fc3361 100644
+index 1f46792..9990a36 100644
 --- a/src/imagination/vulkan/pvr_physical_device.c
 +++ b/src/imagination/vulkan/pvr_physical_device.c
-@@ -34,6 +34,7 @@
+@@ -12,10 +12,13 @@
+ 
+ #include "pvr_physical_device.h"
+ 
++#include <fcntl.h>
+ #include <sys/sysmacros.h>
++#include <unistd.h>
+ 
+ #include "git_sha1.h"
+ 
++#include "util/cache_ops.h"
+ #include "util/disk_cache.h"
+ #include "util/ralloc.h"
+ #include "util/os_misc.h"
+@@ -34,6 +37,7 @@
  #include "pvr_dump_info.h"
  #include "pvr_entrypoints.h"
  #include "pvr_instance.h"
@@ -16864,7 +17268,24 @@ index 1f46792..9fc3361 100644
  #include "pvr_macros.h"
  #include "pvr_winsys.h"
  #include "pvr_wsi.h"
-@@ -227,7 +228,9 @@ static void pvr_physical_device_get_supported_extensions(
+@@ -104,6 +108,8 @@ void pvr_physical_device_destroy(struct vk_physical_device *vk_pdevice)
+ 
+    vk_physical_device_finish(&pdevice->vk);
+    vk_memory_budget_release(pdevice->heaps_budget);
++   if (pdevice->dma_heap_fd >= 0)
++      close(pdevice->dma_heap_fd);
+ 
+    vk_free(&pdevice->vk.instance->alloc, pdevice);
+ }
+@@ -198,6 +204,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .KHR_vulkan_memory_model = true,
+       .KHR_workgroup_memory_explicit_layout = true,
+       .KHR_zero_initialize_workgroup_memory = true,
++      .ARM_rasterization_order_attachment_access = true,
+       .EXT_border_color_swizzle = true,
+       .EXT_color_write_enable = true,
+       .EXT_custom_border_color = true,
+@@ -227,10 +234,13 @@ static void pvr_physical_device_get_supported_extensions(
        .EXT_memory_budget = true,
        .EXT_non_seamless_cube_map = true,
        .EXT_physical_device_drm = true,
@@ -16874,7 +17295,20 @@ index 1f46792..9fc3361 100644
        .EXT_private_data = true,
        .EXT_provoking_vertex = true,
        .EXT_queue_family_foreign = true,
-@@ -280,7 +283,7 @@ static void pvr_physical_device_get_supported_features(
++      .EXT_rasterization_order_attachment_access = true,
+       .EXT_robustness2 = true,
+       .EXT_scalar_block_layout = true,
+       .EXT_separate_stencil_usage = true,
+@@ -266,7 +276,7 @@ static void pvr_physical_device_get_supported_features(
+       .geometryShader = false,
+       .tessellationShader = false,
+       .sampleRateShading = true,
+-      .dualSrcBlend = false,
++      .dualSrcBlend = true,
+       .logicOp = true,
+       .multiDrawIndirect = true,
+       .drawIndirectFirstInstance = true,
+@@ -280,7 +290,7 @@ static void pvr_physical_device_get_supported_features(
        .multiViewport = false,
        .samplerAnisotropy = true,
        .textureCompressionETC2 = true,
@@ -16883,7 +17317,7 @@ index 1f46792..9fc3361 100644
        .textureCompressionBC = false,
        .occlusionQueryPrecise = true,
        .pipelineStatisticsQuery = false,
-@@ -502,6 +505,12 @@ static void pvr_physical_device_get_supported_features(
+@@ -502,10 +512,21 @@ static void pvr_physical_device_get_supported_features(
        /* Vulkan 1.3 / VK_EXT_private_data */
        .privateData = true,
  
@@ -16896,7 +17330,16 @@ index 1f46792..9fc3361 100644
        /* VK_EXT_provoking_vertex */
        .provokingVertexLast = true,
        .transformFeedbackPreservesProvokingVertex = false,
-@@ -644,8 +653,8 @@ static bool pvr_physical_device_get_properties(
+ 
++      /* VK_EXT_rasterization_order_attachment_access */
++      .rasterizationOrderColorAttachmentAccess = true,
++      .rasterizationOrderDepthAttachmentAccess = false,
++      .rasterizationOrderStencilAttachmentAccess = false,
++
+       /* Vulkan 1.4 / VK_KHR_push_descriptor */
+       .pushDescriptor = true,
+ 
+@@ -644,8 +665,8 @@ static bool pvr_physical_device_get_properties(
  
     const uint32_t max_sample_bits = ((max_multisample << 1) - 1);
  
@@ -16907,7 +17350,7 @@ index 1f46792..9fc3361 100644
  
     const bool usc_alu_roundingmode_rne =
        PVR_HAS_FEATURE(dev_info, usc_alu_roundingmode_rne);
-@@ -705,17 +714,17 @@ static bool pvr_physical_device_get_properties(
+@@ -705,17 +726,17 @@ static bool pvr_physical_device_get_properties(
        .bufferImageGranularity = 1U,
        .sparseAddressSpaceSize = 0U, /* Requires sparseBinding */
        .maxBoundDescriptorSets = 4U,
@@ -16929,7 +17372,7 @@ index 1f46792..9fc3361 100644
        .maxDescriptorSetStorageBuffersDynamic = 4U,
        .maxDescriptorSetSampledImages = 3U * 16U,
        .maxDescriptorSetStorageImages = 3U * 4U,
-@@ -726,7 +735,7 @@ static bool pvr_physical_device_get_properties(
+@@ -726,7 +747,7 @@ static bool pvr_physical_device_get_properties(
        .maxVertexInputBindings = 16U,
        .maxVertexInputAttributeOffset = 2048U - 1U,
        .maxVertexInputBindingStride = 2048U,
@@ -16938,21 +17381,22 @@ index 1f46792..9fc3361 100644
  
        /* Tessellation Limits */
        /* Requires tessellationShader */
-@@ -748,10 +757,10 @@ static bool pvr_physical_device_get_properties(
+@@ -748,10 +769,10 @@ static bool pvr_physical_device_get_properties(
        .maxGeometryTotalOutputComponents = 0U,
  
        /* Fragment Shader Limits */
 -      .maxFragmentInputComponents = 64U,
 -      .maxFragmentOutputAttachments = 4U,
+-      .maxFragmentDualSrcAttachments = 0U, /* Requires dualSrcBlend */
+-      .maxFragmentCombinedOutputResources = 4U,
 +      .maxFragmentInputComponents = max_vertex_output_components,
 +      .maxFragmentOutputAttachments = PVR_MAX_COLOR_ATTACHMENTS,
-       .maxFragmentDualSrcAttachments = 0U, /* Requires dualSrcBlend */
--      .maxFragmentCombinedOutputResources = 4U,
++      .maxFragmentDualSrcAttachments = 1U,
 +      .maxFragmentCombinedOutputResources = 16U + 4U + PVR_MAX_COLOR_ATTACHMENTS,
  
        /* Compute Shader Limits */
        .maxComputeSharedMemorySize = 16U * 1024U,
-@@ -810,7 +819,7 @@ static bool pvr_physical_device_get_properties(
+@@ -810,7 +831,7 @@ static bool pvr_physical_device_get_properties(
        .framebufferDepthSampleCounts = max_sample_bits,
        .framebufferStencilSampleCounts = max_sample_bits,
        .framebufferNoAttachmentsSampleCounts = max_sample_bits,
@@ -16961,7 +17405,16 @@ index 1f46792..9fc3361 100644
        .sampledImageColorSampleCounts = max_sample_bits,
        .sampledImageIntegerSampleCounts = max_sample_bits,
        .sampledImageDepthSampleCounts = max_sample_bits,
-@@ -919,6 +928,16 @@ static bool pvr_physical_device_get_properties(
+@@ -838,7 +859,7 @@ static bool pvr_physical_device_get_properties(
+       .standardSampleLocations = true,
+       .optimalBufferCopyOffsetAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+       .optimalBufferCopyRowPitchAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+-      .nonCoherentAtomSize = 1U,
++      .nonCoherentAtomSize = util_cache_granularity(),
+ 
+       /* Vulkan 1.1 */
+       .subgroupSize = ROGUE_MAX_INSTANCES_PER_TASK,
+@@ -919,6 +940,16 @@ static bool pvr_physical_device_get_properties(
        /* VK_EXT_map_memory_placed */
        .minPlacedMemoryMapAlignment = pdevice->ws->page_size,
  
@@ -16978,6 +17431,51 @@ index 1f46792..9fc3361 100644
        /* VK_EXT_provoking_vertex */
        .provokingVertexModePerPipeline = true,
        .transformFeedbackPreservesTriangleFanProvokingVertex = false,
+@@ -1298,6 +1329,21 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
+       goto err_pvr_winsys_destroy;
+    }
+ 
++   /* The CPU maps the BOs of the kernel driver write-combined, which makes
++    * reading from them very slow. Memory from a dma-heap is mapped cached.
++    */
++   pdevice->dma_heap_fd = -1;
++   if (util_has_cache_ops())
++      pdevice->dma_heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++
++   if (pdevice->dma_heap_fd >= 0) {
++      pdevice->memory.memoryTypes[1].propertyFlags =
++         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      pdevice->memory.memoryTypes[1].heapIndex = 0;
++      pdevice->memory.memoryTypeCount = 2;
++   }
++
+    pvr_physical_device_get_supported_extensions(&supported_extensions, instance);
+    pvr_physical_device_get_supported_features(&pdevice->dev_info,
+                                               &supported_features);
+@@ -1373,6 +1419,8 @@ err_vk_physical_device_finish:
+ 
+ err_vk_memory_budget_release:
+    vk_memory_budget_release(pdevice->heaps_budget);
++   if (pdevice->dma_heap_fd >= 0)
++      close(pdevice->dma_heap_fd);
+ 
+ err_pvr_winsys_destroy:
+    pvr_winsys_destroy(ws);
+diff --git a/src/imagination/vulkan/pvr_physical_device.h b/src/imagination/vulkan/pvr_physical_device.h
+index be7b11e..4aa0987 100644
+--- a/src/imagination/vulkan/pvr_physical_device.h
++++ b/src/imagination/vulkan/pvr_physical_device.h
+@@ -71,6 +71,9 @@ struct pvr_physical_device {
+    VkPhysicalDeviceMemoryProperties memory;
+    struct vk_memory_budget *heaps_budget;
+ 
++   /* For memory that the CPU maps cached, -1 if there is none. */
++   int dma_heap_fd;
++
+    enum pdsc_feature pdsc_features;
+    struct wsi_device wsi_device;
+ 
 diff --git a/src/imagination/vulkan/pvr_pipeline.h b/src/imagination/vulkan/pvr_pipeline.h
 index 091b936..fe10d27 100644
 --- a/src/imagination/vulkan/pvr_pipeline.h
@@ -19449,3 +19947,152 @@ index 7e73d28..f7acf65 100644
     pIdentifier->identifierSize = sizeof(blake3_hash);
  }
  
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 0a261f2..8ffd35f 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -234,6 +234,7 @@ wsi_device_init(struct wsi_device *wsi,
+    WSI_GET_CB(QueueSubmit2);
+    WSI_GET_CB(SetDebugUtilsObjectNameEXT);
+    WSI_GET_CB(WaitForFences);
++   WSI_GET_CB(InvalidateMappedMemoryRanges);
+    WSI_GET_CB(MapMemory);
+    WSI_GET_CB(UnmapMemory);
+    if (wsi->has_present_wait)
+@@ -2911,9 +2912,11 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+ #endif
+       }
+ 
+-      if (wsi->sw) {
++      if (wsi->sw && !swapchain->backend_waits_for_sw_image) {
+          wsi->WaitForFences(vk_device_to_handle(dev),
+                             1, &swapchain->fences[image_index], true, ~0ull);
++         wsi_invalidate_sw_image(swapchain,
++                                 swapchain->get_wsi_image(swapchain, image_index));
+       }
+ 
+       const VkPresentRegionKHR *region = NULL;
+@@ -3094,6 +3097,24 @@ wsi_select_memory_type(const struct wsi_device *wsi,
+    UNREACHABLE("No memory type found");
+ }
+ 
++/* To be called before the CPU reads an image which has been rendered. */
++void
++wsi_invalidate_sw_image(const struct wsi_swapchain *chain,
++                        const struct wsi_image *image)
++{
++   if (!image->cpu_map)
++      return;
++
++   const VkMappedMemoryRange range = {
++      .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++      .memory = chain->blit.type == WSI_SWAPCHAIN_BUFFER_BLIT ?
++                image->blit.memory : image->memory,
++      .size = VK_WHOLE_SIZE,
++   };
++
++   chain->wsi->InvalidateMappedMemoryRanges(chain->device, 1, &range);
++}
++
+ uint32_t
+ wsi_select_device_memory_type(const struct wsi_device *wsi,
+                               uint32_t type_bits)
+@@ -3108,8 +3129,12 @@ wsi_select_host_memory_type(const struct wsi_device *wsi,
+ {
+    VkMemoryPropertyFlags req_props = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+ 
++   /* The CPU reads the whole image, which is very slow if it isn't cached. It
++    * doesn't have to be coherent, see wsi_invalidate_sw_image().
++    */
+    if (wsi->sw)
+-      req_props |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      req_props = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ 
+    return wsi_select_memory_type(wsi, req_props, 0 /* deny_props */, type_bits);
+ }
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index fef8aee..5a8c62e 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -257,6 +257,7 @@ struct wsi_device {
+    WSI_CB(QueueSubmit2);
+    WSI_CB(SetDebugUtilsObjectNameEXT);
+    WSI_CB(WaitForFences);
++   WSI_CB(InvalidateMappedMemoryRanges);
+    WSI_CB(MapMemory);
+    WSI_CB(UnmapMemory);
+    WSI_CB(WaitSemaphores);
+diff --git a/src/vulkan/wsi/wsi_common_headless.c b/src/vulkan/wsi/wsi_common_headless.c
+index 05906d4..081e1e2 100644
+--- a/src/vulkan/wsi/wsi_common_headless.c
++++ b/src/vulkan/wsi/wsi_common_headless.c
+@@ -552,6 +552,8 @@ wsi_headless_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    chain->base.acquire_next_image = wsi_headless_swapchain_acquire_next_image;
+    chain->base.release_images = wsi_headless_swapchain_release_images;
+    chain->base.queue_present = wsi_headless_swapchain_queue_present;
++   /* Nobody looks at the images. */
++   chain->base.backend_waits_for_sw_image = true;
+    chain->base.wait_for_present = wsi_headless_swapchain_wait_for_present;
+    chain->base.wait_for_present2 = wsi_headless_swapchain_wait_for_present;
+    chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 58b592a..c4dd1e2 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -231,6 +231,12 @@ struct wsi_swapchain {
+    VkAllocationCallbacks alloc;
+    VkFence* fences;
+    VkPresentModeKHR present_mode;
++
++   /* With software presentation, the images are read by the CPU once they're
++    * rendered. If this is set, the backend waits for that by itself, instead of
++    * having vkQueuePresentKHR() wait for the GPU.
++    */
++   bool backend_waits_for_sw_image;
+    /**
+     * Timeline for presents completing according to VK_KHR_present_wait.  The
+     * present should complete as close as possible (before or after!) to the
+@@ -383,6 +389,10 @@ uint32_t
+ wsi_select_device_memory_type(const struct wsi_device *wsi,
+                               uint32_t type_bits);
+ 
++void
++wsi_invalidate_sw_image(const struct wsi_swapchain *chain,
++                        const struct wsi_image *image);
++
+ bool
+ wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
+                                 const struct wsi_drm_image_params *params);
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index e33f626..a83f10b 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -2524,6 +2524,9 @@ x11_manage_present_queue(void *state)
+                              !wsi_conn->is_xwayland &&
+                              present_mode == VK_PRESENT_MODE_MAILBOX_KHR;
+ 
++      /* Software presentation reads the image. */
++      need_fence_wait |= chain->base.wsi->sw;
++
+       bool need_timing_fence_wait = x11_swapchain_present_timing_is_out_of_order_completion(
+             chain, wsi_conn, &chain->images[image_index].timing_request);
+ 
+@@ -2536,6 +2539,9 @@ x11_manage_present_queue(void *state)
+             result = VK_ERROR_OUT_OF_DATE_KHR;
+             break;
+          }
++
++         if (chain->base.wsi->sw)
++            wsi_invalidate_sw_image(&chain->base, &chain->images[image_index].base);
+       }
+ 
+       mtx_lock(&chain->thread_state_lock);
+@@ -3394,6 +3400,7 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    chain->base.get_wsi_image = x11_get_wsi_image;
+    chain->base.acquire_next_image = x11_acquire_next_image;
+    chain->base.queue_present = x11_queue_present;
++   chain->base.backend_waits_for_sw_image = true;
+    chain->base.wait_for_present = x11_wait_for_present;
+    chain->base.wait_for_present2 = x11_wait_for_present;
+    chain->base.release_images = x11_release_images;
