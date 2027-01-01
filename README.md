@@ -10,28 +10,38 @@ loader. GPU resets are rare but still happen (3 in that run). See [KNOWN_ISSUES.
 ## How fast is it?
 
 vkmark, 1280x720 headless, both drivers at 1008 MHz on the same board, 3 seconds per scene,
-pooled from three alternating sessions (26 December 2026). Higher is better.
+median of three alternating sessions (1 January 2027). Higher is better.
 
 | Scene | Vendor driver | This driver | Difference |
 |---|---:|---:|---:|
-| vertex, device-local=true | 841 | 1116 | +32.7% |
-| vertex, device-local=false | 852 | 1116 | +31.1% |
-| texture, anisotropy=0 | 878 | 1146 | +30.4% |
-| texture, anisotropy=16 | 864 | 1112 | +28.8% |
-| shading, gouraud | 694 | 879 | +26.7% |
-| shading, blinn-phong | 656 | 853 | +30.0% |
-| shading, phong | 566 | 770 | +36.0% |
-| shading, cel | 551 | 709 | +28.7% |
-| effect2d, edge | 556 | 592 | +6.5% |
-| effect2d, blur | 230 | 226 | **-1.7%** |
-| desktop | 649 | 816 | +25.7% |
-| cube | 1137 | 1494 | +31.4% |
-| clear | 1392 | 1834 | +31.7% |
-| **Geometric mean** | | | **+25.5%** |
+| vertex, device-local=true | 826 | 1118 | +35.4% |
+| vertex, device-local=false | 836 | 1118 | +33.7% |
+| texture, anisotropy=0 | 858 | 1132 | +31.9% |
+| texture, anisotropy=16 | 854 | 1100 | +28.8% |
+| shading, gouraud | 689 | 881 | +27.9% |
+| shading, blinn-phong | 658 | 860 | +30.7% |
+| shading, phong | 565 | 789 | +39.6% |
+| shading, cel | 546 | 726 | +33.0% |
+| effect2d, edge | 556 | 598 | +7.6% |
+| effect2d, blur | 228 | 227 | **-0.4%** |
+| desktop | 643 | 837 | +30.2% |
+| cube | 1120 | 1561 | +39.4% |
+| clear | 1332 | 1828 | +37.2% |
+| **Geometric mean** | | | **+28.2%** |
 
-The three sessions alone gave +26.4%, +24.8% and +26.0%.
+The three sessions alone gave +29.5%, +27.1% and +28.1%. On 26 December it was +25.5%. In the first and the third
+session the vendor driver was slower than usual in `clear`, so the real number may be closer to +27%.
 
-vkmark was run again on 31 December with the current version: no change.
+What changed since then, measured against our own previous version:
+
+| Change | Effect on the 13 scenes |
+|---|---|
+| The CPU doesn't wait for the GPU every 16 jobs any more | `cube` +4.1%, mean +0.35% |
+| Linear images get another 128 bytes per row if a row is a multiple of 1024 bytes | mean about +0.8% |
+| Shaders write their result to the output registers directly | `desktop` +2.9%, `cel` and `phong` +1.8%, `edge` +1.4% |
+
+**The second one depends on the size of the picture.** It was found at 1280x720, the size of this table. It also helps at a
+width of 1024 (+0.6%), 1536 (+0.8%) and 2560 (+2.2%), does nothing at 1920, and costs 1.1% at 2048.
 
 ### Our own tests: work that games do and vkmark doesn't
 
@@ -45,7 +55,7 @@ Lower is better.
 | Test | In a game | Vendor driver | This driver, before | This driver, now |
 |---|---|---:|---:|---:|
 | Skinned vertices (`kemik.c`) | Characters, each vertex follows 3 bones | not measured yet | 61.6 ns/vertex | **31.7 ns/vertex** |
-| Transparent layer, textured and tinted, 1080p (`duman.c`) | Smoke, glass | **0.73 ms** | 2.5 ms | 2.5 ms |
+| Transparent layer, textured and tinted, 1080p (`duman.c`) | Smoke, glass | **0.73 ms** | 2.5 ms | 2.4 ms |
 
 "Before" is the version published here on 26 December. The vendor driver is still 3 to 4 times as fast with
 transparent layers.

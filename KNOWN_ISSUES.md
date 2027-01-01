@@ -8,13 +8,21 @@
 - The module built from this repository has not been loaded. Its code and data are byte-identical to the
   module that was tested, only the translated messages differ.
 
-**Tested on 2027-01-01, with the current version**
+**Tested in the evening of 2027-01-01, with the current version**
+- Vulkan CTS 1.4.7.1, the parts that have to do with the changes: all of blending, multisampling, fragment operations and
+  discard, and a sample of 1/8 of render passes, drawing, synchronisation, images, memory and the compiler. 29,103 passed, 2 more
+  with a warning, none failed. A run of the full list has been started.
+- Our own tests of pictures, queries, synchronisation and random shaders are the same as before. New: `tests/zincir_sinav.c`
+  builds long chains of jobs that wait for each other.
+- Half-Life runs at the same speed as with the version of this morning (270 FPS at 720p).
+
+**Tested on 2027-01-01, with the version of this morning**
 - Vulkan CTS 1.4.7.1, parts of it: 49,753 tests of memory, copies and synchronisation, 600 of 2D views of 3D images and texture
   queries, and a sample of 1/150 of everything (2,623) passed. None failed, no GPU resets.
 - OpenGL ES tests, a sample of 1/12: 7,089 passed, 19 with a warning, 791 not supported, none failed. Another 1,189 tests that
   read pictures and buffers back passed as well.
-- The full Vulkan CTS is running. The first 8 of 17 parts are done: 181,522 tests passed, none failed, no GPU resets. Those ran
-  with the version just before the fix below.
+- 14 of 17 parts of the full Vulkan CTS: 317,414 tests passed, none failed, one GPU reset (in part 10, the cause isn't known).
+  Parts 1 to 8 ran with the version just before the fix below. It was stopped there for the version of the evening.
 - Fixed since the version of this morning: the cached memory type didn't have the `DEVICE_LOCAL` flag, which the specification
   asks for (`dEQP-VK.info.device_memory_properties`). Imported dma-bufs now use the type which is flushed and invalidated.
 - Bugs found and fixed on the way. The first three are in unmodified Mesa as well:
