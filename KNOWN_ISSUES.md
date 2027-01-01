@@ -23,12 +23,12 @@
   - `textureSize()` was very slow: a full screen pass with it and `texelFetch()` took 6.7 ms, now 1.2 ms at 720p.
 - New: dual source blending, `VK_EXT_rasterization_order_attachment_access`, and memory that the CPU reads through its cache
   (`tests/onbellek_sinav.c`).
-- Presenting to a window was tested with the CTS for the first time (X11, with software presentation), a sample of 1/2:
-  208 tests passed and 9 failed.
-  - Some are `present_id_wait.wait2`. They fail with unmodified Mesa too.
-  - The others are `maintenance1.release_images` with a window that is resized. They fail now and then. The test
-    doesn't expect the image to be out of date at one point. It failed 5 of 12 times, with the version before 3 of 12 times,
-    and with unmodified Mesa never, so our changes to the timing make it visible.
+- Presenting to a window was tested with the CTS for the first time (X11, with software presentation). In a sample of 1/3, 153
+  passed, 9 failed and 5 failed only sometimes. Unmodified Mesa has the same kinds of failures on this board (153 passed,
+  12 failed, 2 sometimes):
+  - `present_id_wait` times out, 4 tests.
+  - `maintenance1.release_images` with a window that is resized fails now and then, different ones in each run.
+  - `surface.query_presentation_support`.
 
 **Tested on 2026-12-31, with the version before**
 - OpenGL ES tests (dEQP), for the first time: two samples of 1/12 of the lists for ES 2, 3 and 3.1.
