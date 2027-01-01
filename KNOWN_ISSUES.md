@@ -13,7 +13,10 @@
   queries, and a sample of 1/150 of everything (2,623) passed. None failed, no GPU resets.
 - OpenGL ES tests, a sample of 1/12: 7,089 passed, 19 with a warning, 791 not supported, none failed. Another 1,189 tests that
   read pictures and buffers back passed as well.
-- The full Vulkan CTS hasn't been run with this version.
+- The full Vulkan CTS is running. The first 8 of 17 parts are done: 181,522 tests passed, none failed, no GPU resets. Those ran
+  with the version just before the fix below.
+- Fixed since the version of this morning: the cached memory type didn't have the `DEVICE_LOCAL` flag, which the specification
+  asks for (`dEQP-VK.info.device_memory_properties`). Imported dma-bufs now use the type which is flushed and invalidated.
 - Bugs found and fixed on the way. The first three are in unmodified Mesa as well:
   - Filtered sampling of a 2D view of a 3D image (`VK_EXT_image_2d_view_of_3d`) returned the last slice for every slice but
     the first (`tests/dilim_sinav.c`).

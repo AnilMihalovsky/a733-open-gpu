@@ -16743,7 +16743,7 @@ index 0000000..4897ae8
 +
 +#endif /* PVR_DBSC_TABLE_H */
 diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
-index ca82eae..37d02d6 100644
+index ca82eae..d166af0 100644
 --- a/src/imagination/vulkan/pvr_device.c
 +++ b/src/imagination/vulkan/pvr_device.c
 @@ -38,7 +38,11 @@
@@ -16828,7 +16828,38 @@ index ca82eae..37d02d6 100644
     if (!vk_memory_budget_try_add(device->pdevice->heaps_budget,
                                   mem_type->heapIndex,
                                   mem->bo->size, mem_heap->size)) {
-@@ -468,8 +509,14 @@ VkResult pvr_MapMemory2(VkDevice _device,
+@@ -367,15 +408,24 @@ pvr_GetMemoryFdPropertiesKHR(VkDevice _device,
+ 
+    switch (handleType) {
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
+-      /* FIXME: This should only allow memory types having
+-       * VK_MEMORY_PROPERTY_HOST_CACHED_BIT flag set, as
+-       * dma-buf should be imported using cacheable memory types,
+-       * given exporter's mmap will always map it as cacheable.
++      /* The exporter decides how the CPU maps a dma-buf, and it can be cached.
+        * Ref:
+        * https://www.kernel.org/doc/html/latest/driver-api/dma-buf.html#c.dma_buf_ops
++       *
++       * So only allow the types which get flushed and invalidated, if there are
++       * any. That does no harm if the mapping isn't cached.
+        */
+-      pMemoryFdProperties->memoryTypeBits =
+-         (1 << device->pdevice->memory.memoryTypeCount) - 1;
++      pMemoryFdProperties->memoryTypeBits = 0;
++      for (uint32_t i = 0; i < device->pdevice->memory.memoryTypeCount; i++) {
++         if (!(device->pdevice->memory.memoryTypes[i].propertyFlags &
++               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
++            pMemoryFdProperties->memoryTypeBits |= BITFIELD_BIT(i);
++      }
++
++      if (!pMemoryFdProperties->memoryTypeBits) {
++         pMemoryFdProperties->memoryTypeBits =
++            BITFIELD_MASK(device->pdevice->memory.memoryTypeCount);
++      }
+       return VK_SUCCESS;
+    default:
+       return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+@@ -468,8 +518,14 @@ VkResult pvr_MapMemory2(VkDevice _device,
        vk_debug_ignored_stype(sType);
     }
  
@@ -16845,7 +16876,7 @@ index ca82eae..37d02d6 100644
     if (result != VK_SUCCESS)
        return result;
  
-@@ -493,10 +540,43 @@ VkResult pvr_UnmapMemory2(VkDevice _device,
+@@ -493,10 +549,43 @@ VkResult pvr_UnmapMemory2(VkDevice _device,
     return VK_SUCCESS;
  }
  
@@ -16889,7 +16920,7 @@ index ca82eae..37d02d6 100644
     return VK_SUCCESS;
  }
  
-@@ -505,6 +585,10 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
+@@ -505,6 +594,10 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
                                   uint32_t memoryRangeCount,
                                   const VkMappedMemoryRange *pMemoryRanges)
  {
@@ -17243,7 +17274,7 @@ index 1b52787..33758be 100644
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
 diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
-index 1f46792..9990a36 100644
+index 1f46792..9edcd31 100644
 --- a/src/imagination/vulkan/pvr_physical_device.c
 +++ b/src/imagination/vulkan/pvr_physical_device.c
 @@ -12,10 +12,13 @@
@@ -17431,7 +17462,7 @@ index 1f46792..9990a36 100644
        /* VK_EXT_provoking_vertex */
        .provokingVertexModePerPipeline = true,
        .transformFeedbackPreservesTriangleFanProvokingVertex = false,
-@@ -1298,6 +1329,21 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
+@@ -1298,6 +1329,22 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
        goto err_pvr_winsys_destroy;
     }
  
@@ -17444,6 +17475,7 @@ index 1f46792..9990a36 100644
 +
 +   if (pdevice->dma_heap_fd >= 0) {
 +      pdevice->memory.memoryTypes[1].propertyFlags =
++         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
 +         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
 +         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 +      pdevice->memory.memoryTypes[1].heapIndex = 0;
@@ -17453,7 +17485,7 @@ index 1f46792..9990a36 100644
     pvr_physical_device_get_supported_extensions(&supported_extensions, instance);
     pvr_physical_device_get_supported_features(&pdevice->dev_info,
                                                &supported_features);
-@@ -1373,6 +1419,8 @@ err_vk_physical_device_finish:
+@@ -1373,6 +1420,8 @@ err_vk_physical_device_finish:
  
  err_vk_memory_budget_release:
     vk_memory_budget_release(pdevice->heaps_budget);
