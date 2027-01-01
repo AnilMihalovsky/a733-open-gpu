@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2027 Anıl Mihalovsky */
 /* onbellek_sinav.c: cached (HOST_CACHED, not coherent) memory. Does the CPU see what the GPU wrote and the other way around, and how fast is reading?
  * Rounds: GPU fills a random range -> invalidate -> the CPU checks everything; the CPU writes a random range -> flush -> the GPU copies it -> check.
  * gcc -O2 onbellek_sinav.c -o onbellek_sinav -lvulkan ; ./onbellek_sinav [rounds] [BOZ=1: leave out the invalidation, has to fail] */

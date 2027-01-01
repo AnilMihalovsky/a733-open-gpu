@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (c) 2027 Anıl Mihalovsky */
 /* dilim_sinav.c: samples 2D views of the slices of a 3D image (VK_EXT_image_2d_view_of_3d) in a fragment shader; each slice has its own colour.
  * gcc -O2 -w dilim_sinav.c -o dilim_sinav -lvulkan ;
  * for f in dilim/*.*; do glslangValidator -V $f -o $f.spv; done ; ./dilim_sinav dilim/tam.vert.spv dilim/*.frag.spv */
