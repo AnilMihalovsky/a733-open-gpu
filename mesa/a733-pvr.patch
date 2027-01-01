@@ -18224,6 +18224,22 @@ index 0bbab5f..b69c74f 100644
  /* Transfer queue shader generation. */
  struct pvr_tq_props {};
  
+diff --git a/src/imagination/vulkan/pvr_wsi.c b/src/imagination/vulkan/pvr_wsi.c
+index 55132ab..709309b 100644
+--- a/src/imagination/vulkan/pvr_wsi.c
++++ b/src/imagination/vulkan/pvr_wsi.c
+@@ -80,6 +80,11 @@ VkResult pvr_wsi_init(struct pvr_physical_device *pdevice)
+       return result;
+ 
+    pdevice->wsi_device.supports_modifiers = true;
++   if (pdevice->dma_heap_fd >= 0) {
++      pdevice->wsi_device.sw_get_memory_fd = (PFN_vkGetMemoryFdKHR)
++         pvr_wsi_proc_addr(pvr_physical_device_to_handle(pdevice),
++                           "vkGetMemoryFdKHR");
++   }
+    pdevice->wsi_device.can_present_on_device = pvr_can_present_on_device;
+    pdevice->vk.wsi_device = &pdevice->wsi_device;
+ 
 diff --git a/src/imagination/vulkan/rogue/pvr_blit.c b/src/imagination/vulkan/rogue/pvr_blit.c
 index c141ec2..8dffac9 100644
 --- a/src/imagination/vulkan/rogue/pvr_blit.c
@@ -19948,7 +19964,7 @@ index 7e73d28..f7acf65 100644
  }
  
 diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
-index 0a261f2..8ffd35f 100644
+index 0a261f2..2c70278 100644
 --- a/src/vulkan/wsi/wsi_common.c
 +++ b/src/vulkan/wsi/wsi_common.c
 @@ -234,6 +234,7 @@ wsi_device_init(struct wsi_device *wsi,
@@ -19972,10 +19988,33 @@ index 0a261f2..8ffd35f 100644
        }
  
        const VkPresentRegionKHR *region = NULL;
-@@ -3094,6 +3097,24 @@ wsi_select_memory_type(const struct wsi_device *wsi,
+@@ -3094,6 +3097,47 @@ wsi_select_memory_type(const struct wsi_device *wsi,
     UNREACHABLE("No memory type found");
  }
  
++/* Returns a dma-buf with the contents of an image, or -1. */
++int
++wsi_get_sw_image_fd(const struct wsi_swapchain *chain,
++                    const struct wsi_image *image)
++{
++   int fd = -1;
++
++   if (!chain->wsi->sw_get_memory_fd ||
++       chain->blit.type != WSI_SWAPCHAIN_BUFFER_BLIT)
++      return -1;
++
++   const VkMemoryGetFdInfoKHR info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
++      .memory = image->blit.memory,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++
++   if (chain->wsi->sw_get_memory_fd(chain->device, &info, &fd) != VK_SUCCESS)
++      return -1;
++
++   return fd;
++}
++
 +/* To be called before the CPU reads an image which has been rendered. */
 +void
 +wsi_invalidate_sw_image(const struct wsi_swapchain *chain,
@@ -19997,7 +20036,7 @@ index 0a261f2..8ffd35f 100644
  uint32_t
  wsi_select_device_memory_type(const struct wsi_device *wsi,
                                uint32_t type_bits)
-@@ -3108,8 +3129,12 @@ wsi_select_host_memory_type(const struct wsi_device *wsi,
+@@ -3108,8 +3152,12 @@ wsi_select_host_memory_type(const struct wsi_device *wsi,
  {
     VkMemoryPropertyFlags req_props = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
  
@@ -20011,11 +20050,37 @@ index 0a261f2..8ffd35f 100644
  
     return wsi_select_memory_type(wsi, req_props, 0 /* deny_props */, type_bits);
  }
+@@ -3608,7 +3656,11 @@ wsi_create_cpu_buffer_image_mem(const struct wsi_swapchain *chain,
+ {
+    VkResult result;
+ 
+-   result = wsi_create_buffer_blit_context(chain, info, image, 0);
++   VkExternalMemoryHandleTypeFlags handle_types = 0;
++   if (chain->wsi->sw_get_memory_fd && !info->alloc_shm)
++      handle_types = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++
++   result = wsi_create_buffer_blit_context(chain, info, image, handle_types);
+    if (result != VK_SUCCESS)
+       return result;
+ 
 diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
-index fef8aee..5a8c62e 100644
+index fef8aee..149a203 100644
 --- a/src/vulkan/wsi/wsi_common.h
 +++ b/src/vulkan/wsi/wsi_common.h
-@@ -257,6 +257,7 @@ struct wsi_device {
+@@ -169,6 +169,12 @@ struct wsi_device {
+ 
+    bool sw;
+ 
++   /* Optional, for sw: exports the memory that images are read from as a
++    * dma-buf. Another process must be able to map it, and reading it there has
++    * to be fast.
++    */
++   PFN_vkGetMemoryFdKHR sw_get_memory_fd;
++
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+ 
+@@ -257,6 +263,7 @@ struct wsi_device {
     WSI_CB(QueueSubmit2);
     WSI_CB(SetDebugUtilsObjectNameEXT);
     WSI_CB(WaitForFences);
@@ -20037,7 +20102,7 @@ index 05906d4..081e1e2 100644
     chain->base.wait_for_present2 = wsi_headless_swapchain_wait_for_present;
     chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
 diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
-index 58b592a..c4dd1e2 100644
+index 58b592a..695908b 100644
 --- a/src/vulkan/wsi/wsi_common_private.h
 +++ b/src/vulkan/wsi/wsi_common_private.h
 @@ -231,6 +231,12 @@ struct wsi_swapchain {
@@ -20053,10 +20118,14 @@ index 58b592a..c4dd1e2 100644
     /**
      * Timeline for presents completing according to VK_KHR_present_wait.  The
      * present should complete as close as possible (before or after!) to the
-@@ -383,6 +389,10 @@ uint32_t
+@@ -383,6 +389,14 @@ uint32_t
  wsi_select_device_memory_type(const struct wsi_device *wsi,
                                uint32_t type_bits);
  
++int
++wsi_get_sw_image_fd(const struct wsi_swapchain *chain,
++                    const struct wsi_image *image);
++
 +void
 +wsi_invalidate_sw_image(const struct wsi_swapchain *chain,
 +                        const struct wsi_image *image);
@@ -20065,10 +20134,70 @@ index 58b592a..c4dd1e2 100644
  wsi_drm_image_needs_buffer_blit(const struct wsi_device *wsi,
                                  const struct wsi_drm_image_params *params);
 diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
-index e33f626..a83f10b 100644
+index e33f626..666d189 100644
 --- a/src/vulkan/wsi/wsi_common_x11.c
 +++ b/src/vulkan/wsi/wsi_common_x11.c
-@@ -2524,6 +2524,9 @@ x11_manage_present_queue(void *state)
+@@ -1298,6 +1298,7 @@ struct x11_swapchain {
+ 
+    bool                                         has_dri3_modifiers;
+    bool                                         has_mit_shm;
++   bool                                         has_shm_fd;
+    bool                                         has_async_may_tear;
+    bool                                         msc_estimate_is_stable;
+ 
+@@ -1912,9 +1913,42 @@ x11_present_to_x11_sw(struct x11_swapchain *chain, uint32_t image_index)
+    assert(!chain->base.image_info.explicit_sync);
+    struct x11_image *image = &chain->images[image_index];
+ 
++   xcb_get_geometry_cookie_t geom_cookie;
++
++   if (image->shmseg) {
++      /* The server reads the memory of the image itself. Nothing but the request
++       * is sent, other threads which use the connection don't have to wait.
++       */
++      xcb_rectangle_t whole = {
++         .width = chain->extent.width,
++         .height = chain->extent.height,
++      };
++      const int count = MAX2(image->rectangle_count, 1);
++
++      for (int i = 0; i < count; i++) {
++         const xcb_rectangle_t *rect =
++            image->rectangle_count > 0 ? &image->rects[i] : &whole;
++         xcb_void_cookie_t put =
++            xcb_shm_put_image(chain->conn, chain->window, chain->gc,
++                              image->base.row_pitches[0] / 4,
++                              chain->extent.height,
++                              rect->x, rect->y, rect->width, rect->height,
++                              rect->x, rect->y, chain->depth,
++                              XCB_IMAGE_FORMAT_Z_PIXMAP, false,
++                              image->shmseg, 0);
++         xcb_discard_reply(chain->conn, put.sequence);
++      }
++
++      /* The image can be used again as soon as the server has replied to a
++       * request after those.
++       */
++      geom_cookie = xcb_get_geometry(chain->conn, chain->window);
++      goto out_geometry;
++   }
++
+    /* Begin querying this before submitting the frame for improved async performance.
+     * In this _sw() mode we're expecting network round-trip delay, not just UNIX socket delay. */
+-   xcb_get_geometry_cookie_t geom_cookie = xcb_get_geometry(chain->conn, chain->window);
++   geom_cookie = xcb_get_geometry(chain->conn, chain->window);
+ 
+    xcb_void_cookie_t cookie;
+    void *myptr = image->base.cpu_map;
+@@ -1970,6 +2004,7 @@ x11_present_to_x11_sw(struct x11_swapchain *chain, uint32_t image_index)
+       }
+    }
+ 
++out_geometry:
+    xcb_flush(chain->conn);
+ 
+    /* We don't have queued present here.
+@@ -2524,6 +2559,9 @@ x11_manage_present_queue(void *state)
                               !wsi_conn->is_xwayland &&
                               present_mode == VK_PRESENT_MODE_MAILBOX_KHR;
  
@@ -20078,7 +20207,7 @@ index e33f626..a83f10b 100644
        bool need_timing_fence_wait = x11_swapchain_present_timing_is_out_of_order_completion(
              chain, wsi_conn, &chain->images[image_index].timing_request);
  
-@@ -2536,6 +2539,9 @@ x11_manage_present_queue(void *state)
+@@ -2536,6 +2574,9 @@ x11_manage_present_queue(void *state)
              result = VK_ERROR_OUT_OF_DATE_KHR;
              break;
           }
@@ -20088,7 +20217,86 @@ index e33f626..a83f10b 100644
        }
  
        mtx_lock(&chain->thread_state_lock);
-@@ -3394,6 +3400,7 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+@@ -2612,6 +2653,56 @@ alloc_shm(struct wsi_image *imagew, unsigned size)
+ #endif
+ }
+ 
++/* FDs can be attached since version 1.2, and only if the server is local. */
++static bool
++x11_supports_shm_fd(xcb_connection_t *conn)
++{
++   struct sockaddr_storage addr;
++   socklen_t addr_len = sizeof(addr);
++
++   if (getsockname(xcb_get_file_descriptor(conn), (struct sockaddr *)&addr,
++                   &addr_len) || addr.ss_family != AF_UNIX)
++      return false;
++
++   const xcb_query_extension_reply_t *ext =
++      xcb_get_extension_data(conn, &xcb_shm_id);
++   if (!ext || !ext->present)
++      return false;
++
++   xcb_shm_query_version_reply_t *version =
++      xcb_shm_query_version_reply(conn, xcb_shm_query_version(conn), NULL);
++   const bool supported =
++      version && (version->major_version > 1 ||
++                  (version->major_version == 1 && version->minor_version >= 2));
++   free(version);
++
++   return supported;
++}
++
++/* Has the server map the memory of an image, if that's possible. */
++static void
++x11_image_attach_fd(struct x11_swapchain *chain, struct x11_image *image)
++{
++   image->shmseg = None;
++
++   if (!chain->has_shm_fd)
++      return;
++
++   int fd = wsi_get_sw_image_fd(&chain->base, &image->base);
++   if (fd < 0)
++      return;
++
++   /* XCB closes the FD. */
++   const xcb_shm_seg_t seg = xcb_generate_id(chain->conn);
++   xcb_generic_error_t *error =
++      xcb_request_check(chain->conn,
++                        xcb_shm_attach_fd_checked(chain->conn, seg, fd, true));
++   if (error)
++      free(error);
++   else
++      image->shmseg = seg;
++}
++
+ static VkResult
+ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
+                const VkSwapchainCreateInfoKHR *pCreateInfo,
+@@ -2626,8 +2717,10 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
+       return result;
+ 
+    image->update_region = None;
+-   if (chain->base.wsi->sw && !chain->has_mit_shm)
++   if (chain->base.wsi->sw && !chain->has_mit_shm) {
++      x11_image_attach_fd(chain, image);
+       return VK_SUCCESS;
++   }
+ 
+ #ifdef HAVE_X11_DRM
+    xcb_void_cookie_t cookie;
+@@ -2800,6 +2893,9 @@ x11_image_finish(struct x11_swapchain *chain,
+          }
+       }
+ #endif
++   } else if (image->shmseg) {
++      cookie = xcb_shm_detach(chain->conn, image->shmseg);
++      xcb_discard_reply(chain->conn, cookie.sequence);
+    }
+ 
+    wsi_destroy_image(&chain->base, &image->base);
+@@ -3394,6 +3490,7 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
     chain->base.get_wsi_image = x11_get_wsi_image;
     chain->base.acquire_next_image = x11_acquire_next_image;
     chain->base.queue_present = x11_queue_present;
@@ -20096,3 +20304,14 @@ index e33f626..a83f10b 100644
     chain->base.wait_for_present = x11_wait_for_present;
     chain->base.wait_for_present2 = x11_wait_for_present;
     chain->base.release_images = x11_release_images;
+@@ -3420,6 +3517,10 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    chain->status = VK_SUCCESS;
+    chain->has_dri3_modifiers = wsi_conn->has_dri3_modifiers;
+    chain->has_mit_shm = wsi_conn->has_mit_shm;
++   chain->has_shm_fd = wsi_device->sw && !chain->has_mit_shm &&
++                       wsi_device->sw_get_memory_fd && bit_depth != 16 &&
++                       !(WSI_DEBUG & WSI_DEBUG_NOSHM) &&
++                       x11_supports_shm_fd(conn);
+    chain->has_async_may_tear = present_caps & XCB_PRESENT_CAPABILITY_ASYNC_MAY_TEAR;
+    chain->has_reliable_msc = !wsi_conn->is_xwayland;
+ 

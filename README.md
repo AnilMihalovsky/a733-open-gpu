@@ -77,13 +77,15 @@ copying were measured in turns several times, those with copying in one to three
 | How | Before | Now |
 |---|---:|---:|
 | OpenGL through zink, picture not copied | 65 | **71** |
-| OpenGL through zink, picture copied to an X server without GPU access (Xvfb) | 11 | **57** |
+| OpenGL through zink, picture copied to an X server without GPU access (Xvfb) | 11 | **67** (64 to 70) |
 | gl4es, picture not copied | 88 | 86 (no change) |
-| gl4es, picture copied to Xvfb | 12 | **64** (51 to 68) |
+| gl4es, picture copied to Xvfb | 12 | **78** (64 to 80) |
 
 - The game used to wait for the GPU in every frame when the CPU presents the picture. Now the thread that presents does.
 - The CPU read the picture from uncached memory: 28 ms per frame on a small core. There is cached memory now, and it takes
   1.3 ms. That also makes `glReadPixels()` faster. It needs access to `/dev/dma_heap/system`, see "Using it".
+- The X server reads the picture directly from that memory now. Before, each frame went through the socket, and the game
+  had to wait while it was sent. This step alone was 62 to 78 FPS.
 
 ### A PlayStation 2 emulator
 
@@ -96,7 +98,7 @@ runs each.
 
 The emulator has to read the pixel that it draws over. The chip can do that inside its tile memory, and the driver offers it now
 (`VK_EXT_rasterization_order_attachment_access`). ARMSX2 only uses it on GPUs that it knows, so the emulator needed
-a small change as well. Later runs were between 28 and 33 FPS.
+a small change as well. Later runs were between 28 and 33 FPS, and with the last change 32 to 33.
 We have no number for the vendor driver which was measured in the same way.
 
 ## What is here
